@@ -5,30 +5,37 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
-// CaptureConnections captures active network connections
+var processNameRegex = regexp.MustCompile(`"([^"]+)"`)
+
+// CaptureConnections captures active TCP/UDP network connections using ss
 func CaptureConnections() ([]Connection, error) {
-	// Use ss (socket statistics) to get connections
-	// ss is the modern replacement for netstat on Linux
-	cmd := exec.Command("ss", "-tan")
-	output, err := cmd.Output()
+	// Prefer ss -tanup (TCP + UDP + process names), falling back to ss -tanu then ss -tan
+	output, err := exec.Command("ss", "-tanup").Output()
 	if err != nil {
-		return nil, fmt.Errorf("ss command failed: %w", err)
+		output, err = exec.Command("ss", "-tanu").Output()
+		if err != nil {
+			output, err = exec.Command("ss", "-tan").Output()
+			if err != nil {
+				return nil, fmt.Errorf("ss command failed: %w", err)
+			}
+		}
 	}
 
-	connections := []Connection{}
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
+	return parseSSOutput(string(output)), nil
+}
 
-	lineCount := 0
-	parsedCount := 0
-	includedCount := 0
+// parseSSOutput parses full ss command output into filtered Connections
+func parseSSOutput(output string) []Connection {
+	connections := []Connection{}
+	scanner := bufio.NewScanner(strings.NewReader(output))
 
 	for scanner.Scan() {
 		line := scanner.Text()
-		lineCount++
 
 		// Skip header line
 		if strings.Contains(line, "State") && strings.Contains(line, "Recv-Q") {
@@ -41,35 +48,39 @@ func CaptureConnections() ([]Connection, error) {
 		}
 
 		conn := parseNetstatLine(line)
-		if conn != nil {
-			parsedCount++
-			if shouldInclude(conn) {
-				connections = append(connections, *conn)
-				includedCount++
-			}
+		if conn != nil && shouldInclude(conn) {
+			connections = append(connections, *conn)
 		}
 	}
 
-	fmt.Printf("Debug: processed %d lines, parsed %d connections, included %d after filtering\n", lineCount, parsedCount, includedCount)
-
-	return connections, nil
+	return connections
 }
 
-// parseNetstatLine parses a ss (socket statistics) output line
+// parseNetstatLine parses an ss (socket statistics) output line.
+// Supports both `ss -tan` (5+ cols starting with State) and `ss -tanup` (6+ cols starting with Netid).
 func parseNetstatLine(line string) *Connection {
 	fields := strings.Fields(line)
 	if len(fields) < 5 {
 		return nil
 	}
 
-	// ss output format:
-	// State Recv-Q Send-Q Local-Address:Port Peer-Address:Port
-	// Example: ESTAB 0 0 192.168.1.192:37518 34.107.243.93:443
-	state := fields[0]
-	localAddr := fields[3]
-	remoteAddr := fields[4]
+	protocol := "tcp"
+	offset := 0
+	firstLower := strings.ToLower(fields[0])
+	if firstLower == "tcp" || firstLower == "udp" || firstLower == "tcp6" || firstLower == "udp6" {
+		protocol = strings.TrimSuffix(firstLower, "6")
+		offset = 1
+		if len(fields) < 6 {
+			return nil
+		}
+	}
 
-	// Skip if no addresses
+	// Columns after optional Netid:
+	// State Recv-Q Send-Q Local-Address:Port Peer-Address:Port [Process...]
+	state := fields[offset]
+	localAddr := fields[offset+3]
+	remoteAddr := fields[offset+4]
+
 	if localAddr == "" || remoteAddr == "" {
 		return nil
 	}
@@ -81,35 +92,51 @@ func parseNetstatLine(line string) *Connection {
 		return nil
 	}
 
+	process := ""
+	if len(fields) > offset+5 {
+		process = parseProcessName(strings.Join(fields[offset+5:], " "))
+	}
+
 	return &Connection{
+		Protocol:   protocol,
 		LocalIP:    localIP,
 		LocalPort:  localPort,
 		RemoteIP:   remoteIP,
 		RemotePort: remotePort,
 		State:      state,
+		Process:    process,
 	}
 }
 
-// parseAddress splits IP:port or IP.port
+// parseProcessName extracts the process name from ss's users:(("chrome",pid=123,fd=4)) field.
+func parseProcessName(raw string) string {
+	matches := processNameRegex.FindStringSubmatch(raw)
+	if len(matches) >= 2 {
+		return matches[1]
+	}
+	return ""
+}
+
+// parseAddress splits IP:port or IP.port (handling IPv6 brackets and zone/interface suffixes)
 func parseAddress(addr string) (string, int) {
-	// Handle IPv6 format [ip]:port
+	// Strip IPv4-mapped IPv6 prefix or interface suffix inside brackets if present
 	if strings.HasPrefix(addr, "[") {
 		closeBracket := strings.Index(addr, "]")
 		if closeBracket > 0 {
-			ip := addr[1:closeBracket]
+			ip := stripZone(addr[1:closeBracket])
 			portStr := strings.TrimPrefix(addr[closeBracket+1:], ":")
 			port, _ := strconv.Atoi(portStr)
-			return ip, port
+			return normalizeIP(ip), port
 		}
 	}
 
-	// Handle IPv4 ip:port
+	// Handle IPv4/IPv6 ip:port
 	lastColon := strings.LastIndex(addr, ":")
 	if lastColon > 0 {
-		ip := addr[:lastColon]
+		ip := stripZone(addr[:lastColon])
 		portStr := addr[lastColon+1:]
 		port, _ := strconv.Atoi(portStr)
-		return ip, port
+		return normalizeIP(ip), port
 	}
 
 	// Handle IPv4 ip.port (some netstat formats)
@@ -124,7 +151,21 @@ func parseAddress(addr string) (string, int) {
 	return "", 0
 }
 
-// shouldInclude filters out local/private connections
+func stripZone(ip string) string {
+	if idx := strings.Index(ip, "%"); idx >= 0 {
+		return ip[:idx]
+	}
+	return ip
+}
+
+func normalizeIP(ip string) string {
+	if strings.HasPrefix(strings.ToLower(ip), "::ffff:") {
+		return ip[len("::ffff:"):]
+	}
+	return ip
+}
+
+// shouldInclude filters out local/private/listening connections
 func shouldInclude(conn *Connection) bool {
 	// Skip localhost
 	if conn.RemoteIP == "127.0.0.1" || conn.RemoteIP == "::1" || conn.RemoteIP == "localhost" {
@@ -146,33 +187,22 @@ func shouldInclude(conn *Connection) bool {
 		return false
 	}
 
-	// Skip listening connections (not established)
-	if strings.Contains(strings.ToUpper(conn.State), "LISTEN") {
+	// Skip listening or unconnected sockets
+	stateUpper := strings.ToUpper(conn.State)
+	if strings.Contains(stateUpper, "LISTEN") || stateUpper == "UNCONN" {
 		return false
 	}
 
 	return true
 }
 
-// isPrivateIP checks if IP is in private range
+// isPrivateIP checks if IP is in private, loopback, link-local, or CGNAT range
 func isPrivateIP(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsPrivate() || ip.IsUnspecified() {
 		return true
 	}
 
-	// Check private IPv4 ranges
-	privateRanges := []string{
-		"10.0.0.0/8",
-		"172.16.0.0/12",
-		"192.168.0.0/16",
-	}
-
-	for _, cidr := range privateRanges {
-		_, subnet, _ := net.ParseCIDR(cidr)
-		if subnet != nil && subnet.Contains(ip) {
-			return true
-		}
-	}
-
-	return false
+	// Also check CGNAT 100.64.0.0/10
+	_, cgnat, _ := net.ParseCIDR("100.64.0.0/10")
+	return cgnat != nil && cgnat.Contains(ip)
 }

@@ -1,5 +1,8 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Terminal, Trash2 } from 'lucide-react'
+
+const LOGS_WS_URL = import.meta.env.VITE_BACKEND_LOGS_URL || 'ws://localhost:8081/logs'
+const MAX_LOGS = 500
 
 interface LogEntry {
   timestamp: string
@@ -12,18 +15,35 @@ export function TerminalPanel() {
   const [logs, setLogs] = useState<LogEntry[]>([])
   const terminalRef = useRef<HTMLDivElement>(null)
   const wsRef = useRef<WebSocket | null>(null)
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const addLog = useCallback((level: LogEntry['level'], message: string) => {
+    const timestamp = new Date().toLocaleTimeString('en-US', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    })
+    setLogs(prev => {
+      const next = [...prev, { timestamp, level, message }]
+      return next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next
+    })
+  }, [])
 
   useEffect(() => {
-    // Connect to backend log stream
+    let isActive = true
+
     function connectLogStream() {
-      const ws = new WebSocket('ws://localhost:8081/logs')
+      if (!isActive) return
+      const ws = new WebSocket(LOGS_WS_URL)
 
       ws.onopen = () => {
-        console.log('Terminal log stream connected')
+        if (!isActive) return
         addLog('info', 'Terminal connected to backend log stream')
       }
 
       ws.onmessage = (event) => {
+        if (!isActive) return
         try {
           const logData = JSON.parse(event.data)
           addLog(logData.level || 'info', logData.message)
@@ -34,12 +54,14 @@ export function TerminalPanel() {
       }
 
       ws.onerror = () => {
+        if (!isActive) return
         addLog('error', 'WebSocket connection error')
       }
 
       ws.onclose = () => {
+        if (!isActive) return
         addLog('warn', 'Disconnected from backend. Reconnecting in 5s...')
-        setTimeout(connectLogStream, 5000)
+        reconnectTimeoutRef.current = setTimeout(connectLogStream, 5000)
       }
 
       wsRef.current = ws
@@ -48,9 +70,14 @@ export function TerminalPanel() {
     connectLogStream()
 
     return () => {
+      isActive = false
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current)
+      }
       wsRef.current?.close()
+      wsRef.current = null
     }
-  }, [])
+  }, [addLog])
 
   // Auto-scroll to bottom when new logs arrive
   useEffect(() => {
@@ -58,16 +85,6 @@ export function TerminalPanel() {
       terminalRef.current.scrollTop = terminalRef.current.scrollHeight
     }
   }, [logs])
-
-  const addLog = (level: LogEntry['level'], message: string) => {
-    const timestamp = new Date().toLocaleTimeString('en-US', {
-      hour12: false,
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit'
-    })
-    setLogs(prev => [...prev, { timestamp, level, message }])
-  }
 
   const clearLogs = () => {
     setLogs([])

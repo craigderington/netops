@@ -28,10 +28,6 @@ WORKDIR /app
 # Copy binary from builder
 COPY --from=builder /build/netops-backend .
 
-# Copy GeoIP database (if exists)
-# Note: You'll need to download GeoLite2-City.mmdb separately
-COPY GeoLite2-City.mmdb* ./
-
 # Expose port (note: with host network mode, this is documentary only)
 EXPOSE 8081
 

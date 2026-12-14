@@ -5,7 +5,9 @@ import type {
   SecurityZone,
   ThreatEvent,
   ConnectionType,
+  DeviceType,
   SecurityZoneType,
+  WSStatus,
 } from './types'
 import { sampleTopology } from '@/data/sample-topology'
 
@@ -16,9 +18,17 @@ interface NetOpsStore {
   selectedNode: NetworkNode | null
   securityZones: SecurityZone[]
   threatEvents: ThreatEvent[]
+  wsStatus: WSStatus
+  isDemoMode: boolean
+
+  // Filters
   filteredZone: SecurityZoneType | null
+  selectedOwners: string[]
+  selectedTypes: DeviceType[]
+  searchQuery: string
 
   // Node operations
+  setNodes: (nodes: NetworkNode[]) => void
   addNode: (node: NetworkNode) => void
   updateNode: (id: string, updates: Partial<NetworkNode>) => void
   removeNode: (id: string) => void
@@ -26,14 +36,20 @@ interface NetOpsStore {
   // Connection operations
   addConnection: (from: string, to: string, type: ConnectionType) => void
   removeConnection: (id: string) => void
-  setConnections: (connections: Array<{ from: string; to: string }>) => void
+  setConnections: (connections: Array<{ from: string; to: string; type?: ConnectionType }>) => void
 
-  // UI state
+  // UI / connection state
   selectNode: (node: NetworkNode | null) => void
+  setWsStatus: (status: WSStatus) => void
   filterByZone: (zone: SecurityZoneType | null) => void
+  toggleOwnerFilter: (owner: string) => void
+  toggleTypeFilter: (type: DeviceType) => void
+  setSearchQuery: (query: string) => void
+  clearFilters: () => void
 
   // Utility
   loadSampleData: () => void
+  exitDemoMode: () => void
   clearNodes: () => void
   clearAll: () => void
 }
@@ -45,13 +61,40 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
   selectedNode: null,
   securityZones: [],
   threatEvents: [],
+  wsStatus: 'connecting',
+  isDemoMode: false,
+
+  // Filters
   filteredZone: null,
+  selectedOwners: [],
+  selectedTypes: [],
+  searchQuery: '',
 
   // Node operations
-  addNode: (node) =>
+  setNodes: (nodes) =>
     set((state) => ({
-      nodes: [...state.nodes, node],
+      nodes,
+      selectedNode: state.selectedNode
+        ? nodes.find((n) => n.id === state.selectedNode?.id) ?? null
+        : null,
     })),
+
+  addNode: (node) =>
+    set((state) => {
+      const exists = state.nodes.some((n) => n.id === node.id)
+      if (exists) {
+        return {
+          nodes: state.nodes.map((n) => (n.id === node.id ? { ...n, ...node } : n)),
+          selectedNode:
+            state.selectedNode?.id === node.id
+              ? { ...state.selectedNode, ...node }
+              : state.selectedNode,
+        }
+      }
+      return {
+        nodes: [...state.nodes, node],
+      }
+    }),
 
   updateNode: (id, updates) =>
     set((state) => ({
@@ -101,7 +144,7 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
         id: `${conn.from}-${conn.to}-${idx}`,
         from: conn.from,
         to: conn.to,
-        type: 'https',
+        type: conn.type ?? 'https',
         latency: 0,
         bandwidth: 1000,
         status: 'active',
@@ -114,23 +157,77 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
       selectedNode: node,
     })),
 
+  setWsStatus: (wsStatus) =>
+    set(() => ({
+      wsStatus,
+    })),
+
   filterByZone: (zone) =>
     set(() => ({
       filteredZone: zone,
     })),
 
+  toggleOwnerFilter: (owner) =>
+    set((state) => ({
+      selectedOwners: state.selectedOwners.includes(owner)
+        ? state.selectedOwners.filter((o) => o !== owner)
+        : [...state.selectedOwners, owner],
+    })),
+
+  toggleTypeFilter: (type) =>
+    set((state) => ({
+      selectedTypes: state.selectedTypes.includes(type)
+        ? state.selectedTypes.filter((t) => t !== type)
+        : [...state.selectedTypes, type],
+    })),
+
+  setSearchQuery: (searchQuery) =>
+    set(() => ({
+      searchQuery,
+    })),
+
+  clearFilters: () =>
+    set(() => ({
+      filteredZone: null,
+      selectedOwners: [],
+      selectedTypes: [],
+      searchQuery: '',
+    })),
+
   // Utility
   loadSampleData: () =>
     set(() => ({
+      isDemoMode: true,
       nodes: sampleTopology.nodes,
       connections: sampleTopology.connections,
       securityZones: sampleTopology.securityZones,
       threatEvents: sampleTopology.threatEvents || [],
+      selectedNode: null,
+      filteredZone: null,
+      selectedOwners: [],
+      selectedTypes: [],
+      searchQuery: '',
+    })),
+
+  exitDemoMode: () =>
+    set(() => ({
+      isDemoMode: false,
+      nodes: [],
+      connections: [],
+      securityZones: [],
+      threatEvents: [],
+      selectedNode: null,
+      filteredZone: null,
+      selectedOwners: [],
+      selectedTypes: [],
+      searchQuery: '',
+      wsStatus: 'connecting',
     })),
 
   clearNodes: () =>
     set(() => ({
       nodes: [],
+      selectedNode: null,
     })),
 
   clearAll: () =>
@@ -141,5 +238,8 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
       securityZones: [],
       threatEvents: [],
       filteredZone: null,
+      selectedOwners: [],
+      selectedTypes: [],
+      searchQuery: '',
     })),
 }))

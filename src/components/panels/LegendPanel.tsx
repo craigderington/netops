@@ -105,7 +105,23 @@ export function LegendPanel() {
               <div style={titleStyle}>Connections</div>
               <div style={itemStyle}>
                 <div style={{ width: '24px', height: '2px', background: '#00ff41' }} />
-                <span style={textStyle}>Active</span>
+                <span style={textStyle}>HTTPS</span>
+              </div>
+              <div style={itemStyle}>
+                <div style={{ width: '24px', height: '2px', background: '#00d9ff' }} />
+                <span style={textStyle}>HTTP</span>
+              </div>
+              <div style={itemStyle}>
+                <div style={{ width: '24px', height: '0px', borderTop: '2px dashed #00ff41' }} />
+                <span style={textStyle}>SSH</span>
+              </div>
+              <div style={itemStyle}>
+                <div style={{ width: '24px', height: '0px', borderTop: '2px dotted #bd00ff' }} />
+                <span style={textStyle}>Database</span>
+              </div>
+              <div style={itemStyle}>
+                <div style={{ width: '24px', height: '3px', background: '#ffb000' }} />
+                <span style={textStyle}>VPN</span>
               </div>
             </div>
           </div>

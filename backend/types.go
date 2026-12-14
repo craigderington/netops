@@ -1,9 +1,13 @@
 package main
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 // Connection represents a network connection
 type Connection struct {
+	Protocol   string `json:"protocol,omitempty"`
 	LocalIP    string `json:"localIp"`
 	LocalPort  int    `json:"localPort"`
 	RemoteIP   string `json:"remoteIp"`
@@ -45,12 +49,14 @@ type WSMessage struct {
 
 // WSConnection represents a connection relationship
 type WSConnection struct {
-	From string `json:"from"` // node id
-	To   string `json:"to"`   // node id
+	From string `json:"from"`           // node id
+	To   string `json:"to"`             // node id
+	Type string `json:"type,omitempty"` // ssh, http, https, database, vpn
 }
 
-// NodeStore manages active nodes
+// NodeStore manages active nodes with concurrency safety
 type NodeStore struct {
+	mu    sync.RWMutex
 	Nodes map[string]*NetworkNode
 }
 
@@ -58,6 +64,24 @@ func NewNodeStore() *NodeStore {
 	return &NodeStore{
 		Nodes: make(map[string]*NetworkNode),
 	}
+}
+
+func (s *NodeStore) Lock()    { s.mu.Lock() }
+func (s *NodeStore) Unlock()  { s.mu.Unlock() }
+func (s *NodeStore) RLock()   { s.mu.RLock() }
+func (s *NodeStore) RUnlock() { s.mu.RUnlock() }
+
+// Snapshot returns copies of all stored nodes safe for concurrent JSON serialization.
+func (s *NodeStore) Snapshot() []*NetworkNode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	nodes := make([]*NetworkNode, 0, len(s.Nodes))
+	for _, node := range s.Nodes {
+		copyNode := *node
+		nodes = append(nodes, &copyNode)
+	}
+	return nodes
 }
 
 // LogMessage represents a log entry to be sent to clients

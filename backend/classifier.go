@@ -50,6 +50,24 @@ func ClassifyNode(port int, asn, owner, hostname string) string {
 	return "server"
 }
 
+// ClassifyConnectionType infers the connection type from the remote port
+func ClassifyConnectionType(remotePort int) string {
+	switch remotePort {
+	case 22:
+		return "ssh"
+	case 80, 8080, 3000, 5000, 8000:
+		return "http"
+	case 443, 8443:
+		return "https"
+	case 3306, 5432, 27017, 6379, 1433:
+		return "database"
+	case 500, 1194, 4500, 51820:
+		return "vpn"
+	default:
+		return "https"
+	}
+}
+
 // GetNodeIcon returns emoji icon for node type
 func GetNodeIcon(nodeType string) string {
 	switch nodeType {

@@ -39,8 +39,9 @@ func (h *WSHub) Run() {
 		case client := <-h.register:
 			h.mu.Lock()
 			h.clients[client] = true
+			count := len(h.clients)
 			h.mu.Unlock()
-			log.Printf("Client connected. Total clients: %d", len(h.clients))
+			log.Printf("Client connected. Total clients: %d", count)
 
 		case client := <-h.unregister:
 			h.mu.Lock()
@@ -48,63 +49,81 @@ func (h *WSHub) Run() {
 				delete(h.clients, client)
 				client.Close()
 			}
+			count := len(h.clients)
 			h.mu.Unlock()
-			log.Printf("Client disconnected. Total clients: %d", len(h.clients))
+			log.Printf("Client disconnected. Total clients: %d", count)
 
 		case message := <-h.broadcast:
-			h.mu.RLock()
+			h.mu.Lock()
 			for client := range h.clients {
-				err := client.WriteJSON(message)
-				if err != nil {
+				if err := client.WriteJSON(message); err != nil {
 					log.Printf("Error sending to client: %v", err)
 					client.Close()
 					delete(h.clients, client)
 				}
 			}
-			h.mu.RUnlock()
+			h.mu.Unlock()
 		}
 	}
 }
 
 // BroadcastNodeAdd sends node_add message
 func (h *WSHub) BroadcastNodeAdd(node *NetworkNode) {
-	h.broadcast <- WSMessage{
+	copyNode := *node
+	select {
+	case h.broadcast <- WSMessage{
 		Type: "node_add",
-		Node: node,
+		Node: &copyNode,
+	}:
+	default:
+		log.Println("Warning: WebSocket broadcast channel full, dropping node_add")
 	}
 }
 
 // BroadcastNodeUpdate sends node_update message
 func (h *WSHub) BroadcastNodeUpdate(node *NetworkNode) {
-	h.broadcast <- WSMessage{
+	copyNode := *node
+	select {
+	case h.broadcast <- WSMessage{
 		Type: "node_update",
-		Node: node,
+		Node: &copyNode,
+	}:
+	default:
+		log.Println("Warning: WebSocket broadcast channel full, dropping node_update")
 	}
 }
 
 // BroadcastNodeRemove sends node_remove message
 func (h *WSHub) BroadcastNodeRemove(id string) {
-	h.broadcast <- WSMessage{
+	select {
+	case h.broadcast <- WSMessage{
 		Type: "node_remove",
 		ID:   id,
+	}:
+	default:
+		log.Println("Warning: WebSocket broadcast channel full, dropping node_remove")
 	}
 }
 
 // BroadcastConnectionUpdate sends connection update message
 func (h *WSHub) BroadcastConnectionUpdate(connections []WSConnection) {
-	h.broadcast <- WSMessage{
+	select {
+	case h.broadcast <- WSMessage{
 		Type:        "connections_update",
 		Connections: connections,
+	}:
+	default:
+		log.Println("Warning: WebSocket broadcast channel full, dropping connections_update")
 	}
 }
 
 // LogHub manages log streaming WebSocket connections
 type LogHub struct {
-	clients   map[*websocket.Conn]bool
-	broadcast chan LogMessage
-	register  chan *websocket.Conn
+	clients    map[*websocket.Conn]bool
+	broadcast  chan LogMessage
+	register   chan *websocket.Conn
 	unregister chan *websocket.Conn
-	mu        sync.RWMutex
+	mu         sync.RWMutex
 }
 
 func NewLogHub() *LogHub {
@@ -123,8 +142,9 @@ func (h *LogHub) Run() {
 		case client := <-h.register:
 			h.mu.Lock()
 			h.clients[client] = true
+			count := len(h.clients)
 			h.mu.Unlock()
-			log.Printf("Log client connected. Total log clients: %d", len(h.clients))
+			log.Printf("Log client connected. Total log clients: %d", count)
 
 		case client := <-h.unregister:
 			h.mu.Lock()
@@ -132,29 +152,33 @@ func (h *LogHub) Run() {
 				delete(h.clients, client)
 				client.Close()
 			}
+			count := len(h.clients)
 			h.mu.Unlock()
-			log.Printf("Log client disconnected. Total log clients: %d", len(h.clients))
+			log.Printf("Log client disconnected. Total log clients: %d", count)
 
 		case message := <-h.broadcast:
-			h.mu.RLock()
+			h.mu.Lock()
 			for client := range h.clients {
-				err := client.WriteJSON(message)
-				if err != nil {
+				if err := client.WriteJSON(message); err != nil {
 					log.Printf("Error sending log to client: %v", err)
 					client.Close()
 					delete(h.clients, client)
 				}
 			}
-			h.mu.RUnlock()
+			h.mu.Unlock()
 		}
 	}
 }
 
-// BroadcastLog sends a log message to all connected clients
+// BroadcastLog sends a log message to all connected clients without blocking
 func (h *LogHub) BroadcastLog(level, message string) {
-	h.broadcast <- LogMessage{
+	select {
+	case h.broadcast <- LogMessage{
 		Level:   level,
 		Message: message,
+	}:
+	default:
+		// Drop log entry if buffer is full so monitoring loop never blocks
 	}
 }
 
@@ -167,19 +191,19 @@ func HandleLogStream(logHub *LogHub) http.HandlerFunc {
 			return
 		}
 
-		// Register new client
-		logHub.register <- conn
-
-		// Send welcome message
+		// Send welcome message before registering so hub.Run() is the sole writer afterward
 		welcomeMsg := LogMessage{
 			Level:   "info",
 			Message: "Connected to NetOps backend terminal stream",
 		}
 		if err := conn.WriteJSON(welcomeMsg); err != nil {
 			log.Printf("Error sending welcome message: %v", err)
-			logHub.unregister <- conn
+			conn.Close()
 			return
 		}
+
+		// Register new client
+		logHub.register <- conn
 
 		// Keep connection alive and handle close
 		go func() {
@@ -206,28 +230,20 @@ func HandleWebSocket(hub *WSHub, store *NodeStore) http.HandlerFunc {
 			return
 		}
 
-		// Register new client
-		hub.register <- conn
-
-		// Send initial state
-		nodes := make([]*NetworkNode, 0, len(store.Nodes))
-		for _, node := range store.Nodes {
-			nodes = append(nodes, node)
-		}
-
-		initialState := struct {
-			Type  string         `json:"type"`
-			Nodes []*NetworkNode `json:"nodes"`
-		}{
+		// Send initial state before registering so hub.Run() is the sole writer afterward
+		initialState := WSMessage{
 			Type:  "initial_state",
-			Nodes: nodes,
+			Nodes: store.Snapshot(),
 		}
 
 		if err := conn.WriteJSON(initialState); err != nil {
 			log.Printf("Error sending initial state: %v", err)
-			hub.unregister <- conn
+			conn.Close()
 			return
 		}
+
+		// Register new client
+		hub.register <- conn
 
 		// Keep connection alive and handle close
 		go func() {

@@ -1,16 +1,19 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { useNetOpsStore } from '@/lib/store'
+import { filterNodes, escapeHtml } from '@/lib/filters'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import { LegendPanel } from '@/components/panels/LegendPanel'
 import { StatusPanel } from '@/components/panels/StatusPanel'
 import { NodeDetailsPanel } from '@/components/panels/NodeDetailsPanel'
 import { FiltersPanel } from '@/components/panels/FiltersPanel'
 import { TerminalPanel } from '@/components/panels/TerminalPanel'
-import type { NetworkNode } from '@/lib/types'
+import type { NetworkNode, SecurityZoneType, ThreatEvent } from '@/lib/types'
 
 const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
+const CONNECTION_LAYER_IDS = ['connections-solid', 'connections-dashed', 'connections-dotted'] as const
+const ZONE_LAYER_IDS = ['security-zones-fill', 'security-zones-outline'] as const
 
 function getDeviceIcon(type: NetworkNode['type']): string {
   switch (type) {
@@ -34,15 +37,89 @@ function getStatusColor(status: NetworkNode['status']) {
   }
 }
 
+function getZoneStyle(type: SecurityZoneType) {
+  switch (type) {
+    case 'dmz': return { fill: 'rgba(255, 176, 0, 0.14)', outline: '#ffb000' }
+    case 'internal': return { fill: 'rgba(0, 255, 65, 0.14)', outline: '#00ff41' }
+    case 'public': return { fill: 'rgba(255, 0, 85, 0.14)', outline: '#ff0055' }
+    case 'private': return { fill: 'rgba(189, 0, 255, 0.14)', outline: '#bd00ff' }
+  }
+}
+
+function getThreatColor(severity: ThreatEvent['severity']): string {
+  switch (severity) {
+    case 'critical': return '#ff0055'
+    case 'high': return '#ffb000'
+    case 'medium': return '#ffb000'
+    case 'low': return '#00d9ff'
+  }
+}
+
+function getThreatIcon(type: ThreatEvent['type']): string {
+  switch (type) {
+    case 'failed-login': return '🔐'
+    case 'port-scan': return '🔍'
+    case 'ddos': return '💥'
+    case 'intrusion': return '🚨'
+  }
+}
+
+function computeNodePositions(nodes: NetworkNode[]) {
+  const locationGroups = new Map<string, NetworkNode[]>()
+  nodes.forEach(node => {
+    const key = `${node.location.lat.toFixed(2)},${node.location.lng.toFixed(2)}`
+    if (!locationGroups.has(key)) {
+      locationGroups.set(key, [])
+    }
+    locationGroups.get(key)!.push(node)
+  })
+
+  const nodePositions = new Map<string, { lat: number; lng: number }>()
+  locationGroups.forEach((group) => {
+    if (group.length === 1) {
+      nodePositions.set(group[0].id, group[0].location)
+    } else {
+      const baseLocation = group[0].location
+      const radius = 0.3
+      group.forEach((node, index) => {
+        const angle = (index / group.length) * 2 * Math.PI
+        nodePositions.set(node.id, {
+          lat: baseLocation.lat + radius * Math.sin(angle),
+          lng: baseLocation.lng + radius * Math.cos(angle)
+        })
+      })
+    }
+  })
+  return nodePositions
+}
+
 export function NetOpsMap() {
   const mapContainer = useRef<HTMLDivElement>(null)
   const map = useRef<maplibregl.Map | null>(null)
   const markers = useRef<maplibregl.Marker[]>([])
+  const threatMarkers = useRef<maplibregl.Marker[]>([])
 
-  const { nodes, connections, selectNode } = useNetOpsStore()
+  const {
+    nodes,
+    connections,
+    securityZones,
+    threatEvents,
+    selectedOwners,
+    selectedTypes,
+    filteredZone,
+    searchQuery,
+    selectNode,
+  } = useNetOpsStore()
 
   // Connect to WebSocket for live network discovery
   useWebSocket()
+
+  const visibleNodes = useMemo(
+    () => filterNodes(nodes, { selectedOwners, selectedTypes, filteredZone, searchQuery }),
+    [nodes, selectedOwners, selectedTypes, filteredZone, searchQuery]
+  )
+
+  const nodePositions = useMemo(() => computeNodePositions(visibleNodes), [visibleNodes])
 
   // Initialize map
   useEffect(() => {
@@ -53,7 +130,7 @@ export function NetOpsMap() {
       style: MAP_STYLE,
       center: [-95.7129, 37.0902],
       zoom: 4,
-      renderWorldCopies: false // Prevent world from repeating when zoomed out
+      renderWorldCopies: false
     })
 
     map.current.addControl(new maplibregl.NavigationControl(), 'top-right')
@@ -64,74 +141,31 @@ export function NetOpsMap() {
     }
   }, [])
 
-  // Add markers
+  // Render node markers
   useEffect(() => {
-    if (!map.current || nodes.length === 0) return
-
-    // Clear existing markers
+    // Always clear existing markers even if filtered list is empty
     markers.current.forEach(marker => marker.remove())
     markers.current = []
 
-    // Group nodes by location to detect overlaps
-    const locationGroups = new Map<string, NetworkNode[]>()
-    nodes.forEach(node => {
-      const key = `${node.location.lat.toFixed(2)},${node.location.lng.toFixed(2)}`
-      if (!locationGroups.has(key)) {
-        locationGroups.set(key, [])
-      }
-      locationGroups.get(key)!.push(node)
-    })
+    if (!map.current || visibleNodes.length === 0) return
 
-    // Calculate offset positions for overlapping nodes
-    const nodePositions = new Map<string, { lat: number; lng: number }>()
-    locationGroups.forEach((group) => {
-      if (group.length === 1) {
-        // Single node - no offset needed
-        nodePositions.set(group[0].id, group[0].location)
-      } else {
-        // Multiple nodes - spread them in a circle
-        const baseLocation = group[0].location
-        const radius = 0.3 // degrees offset
-        group.forEach((node, index) => {
-          const angle = (index / group.length) * 2 * Math.PI
-          nodePositions.set(node.id, {
-            lat: baseLocation.lat + radius * Math.sin(angle),
-            lng: baseLocation.lng + radius * Math.cos(angle)
-          })
-        })
-      }
-    })
-
-    // Add markers for each node
-    nodes.forEach(node => {
+    visibleNodes.forEach(node => {
       const position = nodePositions.get(node.id) || node.location
       const isOffset = position.lat !== node.location.lat || position.lng !== node.location.lng
       const colors = getStatusColor(node.status)
       const isIPv6 = node.ipAddress.includes(':')
       const ipVersion = isIPv6 ? 'IPv6' : 'IPv4'
       const ipVersionColor = isIPv6 ? '#bd00ff' : '#00d9ff'
+      const connCount = node.connections ?? node.metrics?.connections
 
       const el = document.createElement('div')
       el.innerHTML = `
-        <style>
-          @keyframes ping {
-            0% {
-              transform: translate(-50%, -50%) scale(1);
-              opacity: 0.75;
-            }
-            75%, 100% {
-              transform: translate(-50%, -50%) scale(1.5);
-              opacity: 0;
-            }
-          }
-        </style>
         <div style="
           position: relative;
           width: 0;
           height: 0;
           cursor: pointer;
         ">
-          <!-- Outer ring (lighter shade) -->
           <div style="
             position: absolute;
             width: 64px;
@@ -146,7 +180,6 @@ export function NetOpsMap() {
             z-index: 1;
           "></div>
 
-          <!-- Inner circle (darker, solid) -->
           <div style="
             position: absolute;
             width: 44px;
@@ -167,7 +200,6 @@ export function NetOpsMap() {
             <span style="font-size: 22px">${getDeviceIcon(node.type)}</span>
           </div>
 
-          <!-- Pulse animation for online nodes -->
           ${node.status === 'online' ? `
             <div style="
               position: absolute;
@@ -177,14 +209,12 @@ export function NetOpsMap() {
               left: 0;
               border-radius: 50%;
               border: 3px solid ${colors.border};
-              animation: ping 2.5s cubic-bezier(0, 0, 0.2, 1) infinite;
+              animation: netops-ping 2.5s cubic-bezier(0, 0, 0.2, 1) infinite;
               z-index: 2;
             "></div>
           ` : ''}
         </div>
-        <div style="
-          position: relative;
-        ">
+        <div style="position: relative;">
           <div style="
             position: absolute;
             top: 32px;
@@ -201,19 +231,18 @@ export function NetOpsMap() {
               font-family: monospace;
               font-size: 12px;
             ">
-              <div style="color: #00ff41; font-weight: bold; font-size: 11px;">${node.name}</div>
-              ${node.owner ? `<div style="color: #bd00ff; font-size: 9px; font-style: italic;">${node.owner}</div>` : ''}
+              <div style="color: #00ff41; font-weight: bold; font-size: 11px;">${escapeHtml(node.name)}</div>
+              ${node.owner ? `<div style="color: #bd00ff; font-size: 9px; font-style: italic;">${escapeHtml(node.owner)}</div>` : ''}
               <div style="display: flex; align-items: center; gap: 4px; font-size: 10px;">
                 <span style="color: ${ipVersionColor}; font-weight: bold; background: rgba(0,0,0,0.5); padding: 1px 4px; border-radius: 2px;">${ipVersion}</span>
-                <span style="color: #00d9ff;">${node.ipAddress}</span>
+                <span style="color: #00d9ff;">${escapeHtml(node.ipAddress)}</span>
               </div>
-              ${node.connections ? `<div style="color: #ffb000; font-size: 9px;">${node.connections} connection${node.connections > 1 ? 's' : ''}</div>` : ''}
+              ${connCount ? `<div style="color: #ffb000; font-size: 9px;">${connCount} connection${connCount > 1 ? 's' : ''}</div>` : ''}
             </div>
           </div>
         </div>
       `
 
-      // Add click handler
       el.onclick = () => {
         selectNode(node)
       }
@@ -233,45 +262,115 @@ export function NetOpsMap() {
       markers.current.forEach(marker => marker.remove())
       markers.current = []
     }
-  }, [nodes])
+  }, [visibleNodes, nodePositions, selectNode])
 
-  // Add connection lines
+  // Render threat event markers
   useEffect(() => {
-    if (!map.current || connections.length === 0 || nodes.length === 0) return
+    threatMarkers.current.forEach(marker => marker.remove())
+    threatMarkers.current = []
 
-    const waitForLoad = () => {
-      if (!map.current?.loaded()) {
-        setTimeout(waitForLoad, 100)
+    if (!map.current || threatEvents.length === 0 || visibleNodes.length === 0) return
+
+    const visibleNodeMap = new Map(visibleNodes.map(n => [n.id, n]))
+
+    threatEvents.forEach(threat => {
+      const targetNode = visibleNodeMap.get(threat.nodeId)
+      if (!targetNode) return
+
+      const pos = nodePositions.get(targetNode.id) || targetNode.location
+      const color = getThreatColor(threat.severity)
+
+      const el = document.createElement('div')
+      el.title = `${threat.type.toUpperCase()} (${threat.severity}): ${threat.message}`
+      el.innerHTML = `
+        <div style="
+          width: 28px;
+          height: 28px;
+          border-radius: 50%;
+          background: ${color}33;
+          border: 2px solid ${color};
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          box-shadow: 0 0 12px ${color};
+          cursor: pointer;
+          font-size: 14px;
+        ">${getThreatIcon(threat.type)}</div>
+      `
+      el.onclick = (e) => {
+        e.stopPropagation()
+        selectNode(targetNode)
+      }
+
+      const marker = new maplibregl.Marker({
+        element: el,
+        anchor: 'center',
+        offset: [24, -24]
+      })
+        .setLngLat([pos.lng, pos.lat])
+        .addTo(map.current!)
+
+      threatMarkers.current.push(marker)
+    })
+
+    return () => {
+      threatMarkers.current.forEach(marker => marker.remove())
+      threatMarkers.current = []
+    }
+  }, [threatEvents, visibleNodes, nodePositions, selectNode])
+
+  // Render connection lines styled by protocol
+  useEffect(() => {
+    if (!map.current) return
+    let cancelled = false
+    let timerId: ReturnType<typeof setTimeout> | undefined
+
+    const updateConnections = () => {
+      if (cancelled || !map.current) return
+      if (!map.current.isStyleLoaded()) {
+        timerId = setTimeout(updateConnections, 100)
         return
       }
 
-      // Remove existing layer and source if present
-      if (map.current.getLayer('connections-layer')) {
-        map.current.removeLayer('connections-layer')
-      }
+      CONNECTION_LAYER_IDS.forEach(id => {
+        if (map.current?.getLayer(id)) {
+          map.current.removeLayer(id)
+        }
+      })
       if (map.current.getSource('connections')) {
         map.current.removeSource('connections')
       }
 
+      if (connections.length === 0 || visibleNodes.length === 0) return
+
+      const visibleNodeMap = new Map(visibleNodes.map(n => [n.id, n]))
       const features = connections
         .map(conn => {
-          const fromNode = nodes.find(n => n.id === conn.from)
-          const toNode = nodes.find(n => n.id === conn.to)
+          const fromNode = visibleNodeMap.get(conn.from)
+          const toNode = visibleNodeMap.get(conn.to)
           if (!fromNode || !toNode) return null
+
+          const fromPos = nodePositions.get(fromNode.id) || fromNode.location
+          const toPos = nodePositions.get(toNode.id) || toNode.location
 
           return {
             type: 'Feature' as const,
-            properties: {},
+            properties: {
+              connType: conn.type,
+              status: conn.status,
+            },
             geometry: {
               type: 'LineString' as const,
               coordinates: [
-                [fromNode.location.lng, fromNode.location.lat],
-                [toNode.location.lng, toNode.location.lat]
+                [fromPos.lng, fromPos.lat],
+                [toPos.lng, toPos.lat]
               ]
             }
           }
         })
         .filter((f): f is NonNullable<typeof f> => f !== null)
+
+      if (features.length === 0) return
 
       map.current.addSource('connections', {
         type: 'geojson',
@@ -281,23 +380,169 @@ export function NetOpsMap() {
         }
       })
 
+      // Solid lines: HTTPS, HTTP, VPN
       map.current.addLayer({
-        id: 'connections-layer',
+        id: 'connections-solid',
         type: 'line',
         source: 'connections',
+        filter: ['in', ['get', 'connType'], ['literal', ['https', 'http', 'vpn']]],
+        paint: {
+          'line-color': [
+            'match',
+            ['get', 'connType'],
+            'http', '#00d9ff',
+            'vpn', '#ffb000',
+            '#00ff41'
+          ],
+          'line-width': [
+            'match',
+            ['get', 'connType'],
+            'vpn', 4,
+            'https', 2.5,
+            2
+          ],
+          'line-opacity': 0.7
+        }
+      })
+
+      // Dashed green lines: SSH
+      map.current.addLayer({
+        id: 'connections-dashed',
+        type: 'line',
+        source: 'connections',
+        filter: ['==', ['get', 'connType'], 'ssh'],
         paint: {
           'line-color': '#00ff41',
           'line-width': 2,
-          'line-opacity': 0.6
+          'line-dasharray': [4, 4],
+          'line-opacity': 0.8
+        }
+      })
+
+      // Dotted purple lines: Database
+      map.current.addLayer({
+        id: 'connections-dotted',
+        type: 'line',
+        source: 'connections',
+        filter: ['==', ['get', 'connType'], 'database'],
+        paint: {
+          'line-color': '#bd00ff',
+          'line-width': 2.5,
+          'line-dasharray': [1.5, 2.5],
+          'line-opacity': 0.8
         }
       })
     }
 
-    waitForLoad()
-  }, [connections, nodes])
+    updateConnections()
+
+    return () => {
+      cancelled = true
+      if (timerId) clearTimeout(timerId)
+    }
+  }, [connections, visibleNodes, nodePositions])
+
+  // Render security zone polygons
+  useEffect(() => {
+    if (!map.current) return
+    let cancelled = false
+    let timerId: ReturnType<typeof setTimeout> | undefined
+
+    const updateZones = () => {
+      if (cancelled || !map.current) return
+      if (!map.current.isStyleLoaded()) {
+        timerId = setTimeout(updateZones, 100)
+        return
+      }
+
+      ZONE_LAYER_IDS.forEach(id => {
+        if (map.current?.getLayer(id)) {
+          map.current.removeLayer(id)
+        }
+      })
+      if (map.current.getSource('security-zones')) {
+        map.current.removeSource('security-zones')
+      }
+
+      const activeZones = filteredZone
+        ? securityZones.filter(z => z.type === filteredZone)
+        : securityZones
+
+      if (activeZones.length === 0) return
+
+      const features = activeZones
+        .filter(z => z.polygon.length >= 3)
+        .map(zone => {
+          const style = getZoneStyle(zone.type)
+          return {
+            type: 'Feature' as const,
+            properties: {
+              name: zone.name,
+              fill: style.fill,
+              outline: style.outline,
+            },
+            geometry: {
+              type: 'Polygon' as const,
+              coordinates: [[...zone.polygon, zone.polygon[0]]]
+            }
+          }
+        })
+
+      if (features.length === 0) return
+
+      map.current.addSource('security-zones', {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features
+        }
+      })
+
+      map.current.addLayer({
+        id: 'security-zones-fill',
+        type: 'fill',
+        source: 'security-zones',
+        paint: {
+          'fill-color': ['get', 'fill'],
+          'fill-opacity': 1
+        }
+      })
+
+      map.current.addLayer({
+        id: 'security-zones-outline',
+        type: 'line',
+        source: 'security-zones',
+        paint: {
+          'line-color': ['get', 'outline'],
+          'line-width': 2,
+          'line-dasharray': [4, 2],
+          'line-opacity': 0.8
+        }
+      })
+    }
+
+    updateZones()
+
+    return () => {
+      cancelled = true
+      if (timerId) clearTimeout(timerId)
+    }
+  }, [securityZones, filteredZone])
 
   return (
     <>
+      <style>{`
+        @keyframes netops-ping {
+          0% {
+            transform: translate(-50%, -50%) scale(1);
+            opacity: 0.75;
+          }
+          75%, 100% {
+            transform: translate(-50%, -50%) scale(1.5);
+            opacity: 0;
+          }
+        }
+      `}</style>
       <div
         ref={mapContainer}
         style={{

@@ -1,26 +1,43 @@
-import { useState, useEffect } from 'react'
+import { useState, useMemo } from 'react'
 import { useNetOpsStore } from '@/lib/store'
+import { filterNodes } from '@/lib/filters'
 
 export function StatusPanel() {
-  const { nodes } = useNetOpsStore()
-  const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting')
+  const {
+    nodes,
+    connections,
+    threatEvents,
+    wsStatus,
+    isDemoMode,
+    selectedOwners,
+    selectedTypes,
+    filteredZone,
+    searchQuery,
+    loadSampleData,
+    exitDemoMode,
+  } = useNetOpsStore()
   const [isCollapsed, setIsCollapsed] = useState(false)
 
-  useEffect(() => {
-    // Listen for WebSocket connection status changes
-    const checkStatus = setInterval(() => {
-      // If we have nodes, we're probably connected
-      if (nodes.length > 0) {
-        setWsStatus('connected')
-      }
-    }, 1000)
+  const visibleNodes = useMemo(
+    () => filterNodes(nodes, { selectedOwners, selectedTypes, filteredZone, searchQuery }),
+    [nodes, selectedOwners, selectedTypes, filteredZone, searchQuery]
+  )
 
-    return () => clearInterval(checkStatus)
-  }, [nodes])
+  const onlineNodes = visibleNodes.filter(n => n.status === 'online').length
+  const offlineNodes = visibleNodes.filter(n => n.status === 'offline').length
+  const totalConnections = Math.max(
+    connections.length,
+    visibleNodes.reduce((sum, node) => sum + (node.connections || 0), 0)
+  )
+  const isFiltered = visibleNodes.length !== nodes.length
 
-  const onlineNodes = nodes.filter(n => n.status === 'online').length
-  const offlineNodes = nodes.filter(n => n.status === 'offline').length
-  const totalConnections = nodes.reduce((sum, node) => sum + (node.connections || 0), 0)
+  const statusMeta = isDemoMode
+    ? { label: 'DEMO MODE', color: '#ffb000', pulse: false }
+    : wsStatus === 'connected'
+      ? { label: 'CONNECTED', color: '#00ff41', pulse: true }
+      : wsStatus === 'connecting'
+        ? { label: 'CONNECTING...', color: '#ffb000', pulse: false }
+        : { label: 'DISCONNECTED', color: '#ff0055', pulse: false }
 
   return (
     <div style={{
@@ -28,7 +45,7 @@ export function StatusPanel() {
       top: '16px',
       right: '80px',
       zIndex: 1000,
-      minWidth: isCollapsed ? 'auto' : '250px'
+      minWidth: isCollapsed ? 'auto' : '260px'
     }}>
       <div style={{
         background: 'rgba(10, 14, 20, 0.95)',
@@ -41,7 +58,6 @@ export function StatusPanel() {
         color: '#e6e6e6'
       }}>
         {isCollapsed ? (
-          // Collapsed view - compact button
           <button
             onClick={() => setIsCollapsed(false)}
             style={{
@@ -58,11 +74,11 @@ export function StatusPanel() {
               width: '10px',
               height: '10px',
               borderRadius: '50%',
-              background: wsStatus === 'connected' ? '#00ff41' : '#ff0055',
-              animation: wsStatus === 'connected' ? 'ping 2s infinite' : 'none'
+              background: statusMeta.color,
+              animation: statusMeta.pulse ? 'ping 2s infinite' : 'none'
             }} />
             <span style={{ color: '#00ff41', fontWeight: 'bold', fontSize: '13px' }}>
-              {nodes.length} nodes
+              {visibleNodes.length} nodes
             </span>
             <span style={{ color: '#a0a0a0', fontSize: '12px' }}>▼</span>
           </button>
@@ -77,7 +93,9 @@ export function StatusPanel() {
               paddingBottom: '8px',
               borderBottom: '1px solid rgba(0, 255, 65, 0.2)'
             }}>
-              <span style={{ color: '#00ff41', fontWeight: 'bold' }}>LIVE MONITORING</span>
+              <span style={{ color: '#00ff41', fontWeight: 'bold' }}>
+                {isDemoMode ? 'DEMO TOPOLOGY' : 'LIVE MONITORING'}
+              </span>
               <div style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -87,14 +105,14 @@ export function StatusPanel() {
                   width: '8px',
                   height: '8px',
                   borderRadius: '50%',
-                  background: wsStatus === 'connected' ? '#00ff41' : '#ff0055',
-                  animation: wsStatus === 'connected' ? 'ping 2s infinite' : 'none'
+                  background: statusMeta.color,
+                  animation: statusMeta.pulse ? 'ping 2s infinite' : 'none'
                 }} />
                 <span style={{
-                  color: wsStatus === 'connected' ? '#00ff41' : '#ff0055',
-                  fontSize: '12px'
+                  color: statusMeta.color,
+                  fontSize: '11px'
                 }}>
-                  {wsStatus === 'connected' ? 'CONNECTED' : 'CONNECTING...'}
+                  {statusMeta.label}
                 </span>
                 <button
                   onClick={() => setIsCollapsed(true)}
@@ -116,8 +134,12 @@ export function StatusPanel() {
             {/* Stats */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ color: '#a0a0a0' }}>Total Nodes:</span>
-                <span style={{ color: '#00d9ff', fontWeight: 'bold' }}>{nodes.length}</span>
+                <span style={{ color: '#a0a0a0' }}>
+                  {isFiltered ? 'Visible Nodes:' : 'Total Nodes:'}
+                </span>
+                <span style={{ color: '#00d9ff', fontWeight: 'bold' }}>
+                  {isFiltered ? `${visibleNodes.length} / ${nodes.length}` : nodes.length}
+                </span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: '#a0a0a0' }}>Online:</span>
@@ -133,18 +155,51 @@ export function StatusPanel() {
                 <span style={{ color: '#a0a0a0' }}>Connections:</span>
                 <span style={{ color: '#bd00ff', fontWeight: 'bold' }}>{totalConnections}</span>
               </div>
+              {threatEvents.length > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#a0a0a0' }}>Active Threats:</span>
+                  <span style={{ color: '#ff0055', fontWeight: 'bold' }}>{threatEvents.length}</span>
+                </div>
+              )}
             </div>
 
-            {/* Scan indicator */}
+            {/* Mode toggle */}
             <div style={{
               marginTop: '12px',
-              paddingTop: '8px',
+              paddingTop: '10px',
               borderTop: '1px solid rgba(0, 255, 65, 0.2)',
-              fontSize: '11px',
-              color: '#a0a0a0',
-              textAlign: 'center'
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px'
             }}>
-              Scanning every 5 seconds...
+              <button
+                onClick={isDemoMode ? exitDemoMode : loadSampleData}
+                style={{
+                  width: '100%',
+                  background: isDemoMode ? 'rgba(0, 255, 65, 0.12)' : 'rgba(255, 176, 0, 0.12)',
+                  border: `1px solid ${isDemoMode ? '#00ff41' : '#ffb000'}`,
+                  color: isDemoMode ? '#00ff41' : '#ffb000',
+                  borderRadius: '4px',
+                  padding: '6px 10px',
+                  cursor: 'pointer',
+                  fontFamily: 'monospace',
+                  fontSize: '11px',
+                  fontWeight: 'bold'
+                }}
+              >
+                {isDemoMode ? 'SWITCH TO LIVE MODE' : 'LOAD SAMPLE TOPOLOGY'}
+              </button>
+              <div style={{
+                fontSize: '11px',
+                color: '#a0a0a0',
+                textAlign: 'center'
+              }}>
+                {isDemoMode
+                  ? 'Showing sample zones, threats & metrics'
+                  : wsStatus === 'connected'
+                    ? 'Streaming live network telemetry'
+                    : 'Waiting for backend on :8081...'}
+              </div>
             </div>
           </>
         )}

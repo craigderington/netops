@@ -13,14 +13,39 @@ function getDeviceIcon(type: NetworkNode['type']): string {
   }
 }
 
+function getStatusStyle(status: NetworkNode['status']) {
+  switch (status) {
+    case 'online':
+      return { color: '#00ff41', bg: 'rgba(0, 255, 65, 0.2)' }
+    case 'warning':
+      return { color: '#ffb000', bg: 'rgba(255, 176, 0, 0.2)' }
+    case 'critical':
+      return { color: '#ff0055', bg: 'rgba(255, 0, 85, 0.2)' }
+    default:
+      return { color: '#666', bg: 'rgba(102, 102, 102, 0.2)' }
+  }
+}
+
+function getZoneColor(zone: NonNullable<NetworkNode['securityZone']>) {
+  switch (zone) {
+    case 'dmz': return '#ffb000'
+    case 'internal': return '#00ff41'
+    case 'public': return '#ff0055'
+    case 'private': return '#bd00ff'
+  }
+}
+
 export function NodeDetailsPanel() {
-  const { selectedNode, selectNode } = useNetOpsStore()
+  const { selectedNode, threatEvents, selectNode } = useNetOpsStore()
 
   if (!selectedNode) return null
 
   const isIPv6 = selectedNode.ipAddress.includes(':')
   const ipVersion = isIPv6 ? 'IPv6' : 'IPv4'
   const ipVersionColor = isIPv6 ? '#bd00ff' : '#00d9ff'
+  const statusStyle = getStatusStyle(selectedNode.status)
+  const nodeThreats = threatEvents.filter(t => t.nodeId === selectedNode.id)
+  const activeConnections = selectedNode.connections ?? selectedNode.metrics?.connections
 
   return (
     <div style={{
@@ -133,22 +158,99 @@ export function NodeDetailsPanel() {
 
           <div>
             <div style={{ color: '#a0a0a0', fontSize: '10px', marginBottom: '4px' }}>STATUS</div>
-            <div style={{
-              display: 'inline-block',
-              padding: '4px 8px',
-              borderRadius: '4px',
-              background: selectedNode.status === 'online' ? 'rgba(0, 255, 65, 0.2)' : 'rgba(102, 102, 102, 0.2)',
-              border: `1px solid ${selectedNode.status === 'online' ? '#00ff41' : '#666'}`,
-              color: selectedNode.status === 'online' ? '#00ff41' : '#666',
-              textTransform: 'uppercase',
-              fontSize: '11px',
-              fontWeight: 'bold'
-            }}>
-              {selectedNode.status}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <div style={{
+                display: 'inline-block',
+                padding: '4px 8px',
+                borderRadius: '4px',
+                background: statusStyle.bg,
+                border: `1px solid ${statusStyle.color}`,
+                color: statusStyle.color,
+                textTransform: 'uppercase',
+                fontSize: '11px',
+                fontWeight: 'bold'
+              }}>
+                {selectedNode.status}
+              </div>
+              {selectedNode.securityZone && (
+                <div style={{
+                  display: 'inline-block',
+                  padding: '4px 8px',
+                  borderRadius: '4px',
+                  background: `${getZoneColor(selectedNode.securityZone)}22`,
+                  border: `1px solid ${getZoneColor(selectedNode.securityZone)}`,
+                  color: getZoneColor(selectedNode.securityZone),
+                  textTransform: 'uppercase',
+                  fontSize: '11px',
+                  fontWeight: 'bold'
+                }}>
+                  ZONE: {selectedNode.securityZone}
+                </div>
+              )}
             </div>
           </div>
 
-          {selectedNode.connections !== undefined && selectedNode.connections > 0 && (
+          {selectedNode.metrics && (
+            <div style={{
+              background: 'rgba(0, 0, 0, 0.35)',
+              border: '1px solid rgba(0, 255, 65, 0.2)',
+              borderRadius: '6px',
+              padding: '10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px'
+            }}>
+              <div style={{ color: '#00ff41', fontSize: '10px', fontWeight: 'bold' }}>RESOURCE METRICS</div>
+              {[
+                { label: 'CPU', value: selectedNode.metrics.cpu, color: selectedNode.metrics.cpu > 80 ? '#ff0055' : '#00ff41' },
+                { label: 'MEMORY', value: selectedNode.metrics.memory, color: selectedNode.metrics.memory > 80 ? '#ffb000' : '#00d9ff' },
+              ].map(metric => (
+                <div key={metric.label}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '3px' }}>
+                    <span style={{ color: '#a0a0a0' }}>{metric.label}</span>
+                    <span style={{ color: metric.color, fontWeight: 'bold' }}>{metric.value}%</span>
+                  </div>
+                  <div style={{ height: '6px', background: 'rgba(255,255,255,0.1)', borderRadius: '3px', overflow: 'hidden' }}>
+                    <div style={{
+                      width: `${Math.min(100, Math.max(0, metric.value))}%`,
+                      height: '100%',
+                      background: metric.color
+                    }} />
+                  </div>
+                </div>
+              ))}
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', paddingTop: '4px' }}>
+                <span style={{ color: '#a0a0a0' }}>BANDWIDTH</span>
+                <span style={{ color: '#bd00ff', fontWeight: 'bold' }}>{selectedNode.metrics.bandwidth} Mbps</span>
+              </div>
+            </div>
+          )}
+
+          {nodeThreats.length > 0 && (
+            <div style={{
+              background: 'rgba(255, 0, 85, 0.12)',
+              border: '1px solid rgba(255, 0, 85, 0.5)',
+              borderRadius: '6px',
+              padding: '10px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px'
+            }}>
+              <div style={{ color: '#ff0055', fontSize: '10px', fontWeight: 'bold' }}>
+                THREAT ALERTS ({nodeThreats.length})
+              </div>
+              {nodeThreats.map(threat => (
+                <div key={threat.id} style={{ fontSize: '11px', borderTop: '1px solid rgba(255, 0, 85, 0.2)', paddingTop: '6px' }}>
+                  <div style={{ color: '#ffb000', fontWeight: 'bold', textTransform: 'uppercase' }}>
+                    {threat.type.replace('-', ' ')} [{threat.severity}]
+                  </div>
+                  <div style={{ color: '#e6e6e6', marginTop: '2px' }}>{threat.message}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeConnections !== undefined && activeConnections > 0 && (
             <div>
               <div style={{ color: '#a0a0a0', fontSize: '10px', marginBottom: '4px' }}>ACTIVE CONNECTIONS</div>
               <div style={{
@@ -156,7 +258,7 @@ export function NodeDetailsPanel() {
                 fontSize: '24px',
                 fontWeight: 'bold'
               }}>
-                {selectedNode.connections}
+                {activeConnections}
               </div>
             </div>
           )}
@@ -180,7 +282,7 @@ export function NodeDetailsPanel() {
           <div>
             <div style={{ color: '#a0a0a0', fontSize: '10px', marginBottom: '4px' }}>COORDINATES</div>
             <div style={{ color: '#a0a0a0', fontSize: '11px' }}>
-              {selectedNode.location.lat.toFixed(4)}°N, {Math.abs(selectedNode.location.lng).toFixed(4)}°{selectedNode.location.lng < 0 ? 'W' : 'E'}
+              {Math.abs(selectedNode.location.lat).toFixed(4)}°{selectedNode.location.lat < 0 ? 'S' : 'N'}, {Math.abs(selectedNode.location.lng).toFixed(4)}°{selectedNode.location.lng < 0 ? 'W' : 'E'}
             </div>
           </div>
 

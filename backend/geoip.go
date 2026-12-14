@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,9 @@ func LookupGeoIP(ip string) (*GeoIPInfo, error) {
 
 	// Make API request
 	url := fmt.Sprintf("https://ipinfo.io/%s/json", ip)
+	if token := os.Getenv("IPINFO_TOKEN"); token != "" {
+		url = fmt.Sprintf("%s?token=%s", url, token)
+	}
 	client := &http.Client{Timeout: 5 * time.Second}
 
 	resp, err := client.Get(url)
@@ -62,6 +66,43 @@ func LookupGeoIP(ip string) (*GeoIPInfo, error) {
 		return nil, fmt.Errorf("failed to decode geoip response: %w", err)
 	}
 
+	parseGeoIPFields(&info)
+
+	// Cache the result
+	geoCache.mu.Lock()
+	geoCache.cache[ip] = &info
+	geoCache.mu.Unlock()
+
+	return &info, nil
+}
+
+// LookupSelfGeoIP looks up the current host's approximate public location via ipinfo.io.
+func LookupSelfGeoIP() (*GeoIPInfo, error) {
+	url := "https://ipinfo.io/json"
+	if token := os.Getenv("IPINFO_TOKEN"); token != "" {
+		url = fmt.Sprintf("%s?token=%s", url, token)
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("self geoip lookup returned status %d", resp.StatusCode)
+	}
+
+	var info GeoIPInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil, err
+	}
+	parseGeoIPFields(&info)
+	return &info, nil
+}
+
+func parseGeoIPFields(info *GeoIPInfo) {
 	// Parse location
 	if info.Loc != "" {
 		parts := strings.Split(info.Loc, ",")
@@ -82,13 +123,6 @@ func LookupGeoIP(ip string) (*GeoIPInfo, error) {
 			info.Owner = parts[1]
 		}
 	}
-
-	// Cache the result
-	geoCache.mu.Lock()
-	geoCache.cache[ip] = &info
-	geoCache.mu.Unlock()
-
-	return &info, nil
 }
 
 // IsIPv6 checks if an IP address is IPv6

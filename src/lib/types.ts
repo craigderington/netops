@@ -10,6 +10,8 @@ export type ConnectionType = 'ssh' | 'http' | 'https' | 'database' | 'vpn'
 
 export type ConnectionStatus = 'active' | 'inactive' | 'degraded'
 
+export type WSStatus = 'connecting' | 'connected' | 'disconnected'
+
 export interface Location {
   lat: number
   lng: number
@@ -37,7 +39,7 @@ export interface NetworkNode {
   process?: string
   firstSeen?: string
   lastSeen?: string
-  metadata?: Record<string, any>
+  metadata?: Record<string, unknown>
 }
 
 export interface Connection {
@@ -79,6 +81,6 @@ export interface WSMessage {
   type: 'initial_state' | 'node_add' | 'node_update' | 'node_remove' | 'connections_update'
   node?: NetworkNode
   nodes?: NetworkNode[]
-  connections?: Array<{ from: string; to: string }>
+  connections?: Array<{ from: string; to: string; type?: ConnectionType }>
   id?: string
 }
