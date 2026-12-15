@@ -5,6 +5,7 @@ export interface NodeFilterCriteria {
   selectedTypes: DeviceType[]
   filteredZone: SecurityZoneType | null
   searchQuery: string
+  selectedHostId?: string | null
 }
 
 export function filterNodes(
@@ -14,6 +15,16 @@ export function filterNodes(
   const query = criteria.searchQuery.trim().toLowerCase()
 
   return nodes.filter((node) => {
+    if (criteria.selectedHostId) {
+      const matchesHost =
+        node.id === criteria.selectedHostId ||
+        node.hostId === criteria.selectedHostId ||
+        (node.hostIds?.includes(criteria.selectedHostId) ?? false)
+      if (!matchesHost) {
+        return false
+      }
+    }
+
     if (
       criteria.selectedOwners.length > 0 &&
       (!node.owner || !criteria.selectedOwners.includes(node.owner))

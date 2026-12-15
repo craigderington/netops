@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { Terminal, Trash2 } from 'lucide-react'
+import { useIsMobile } from '@/hooks/useMediaQuery'
 
 const LOGS_WS_URL = import.meta.env.VITE_BACKEND_LOGS_URL || 'ws://localhost:8081/logs'
 const MAX_LOGS = 500
@@ -11,6 +12,7 @@ interface LogEntry {
 }
 
 export function TerminalPanel() {
+  const isMobile = useIsMobile()
   const [isOpen, setIsOpen] = useState(false)
   const [logs, setLogs] = useState<LogEntry[]>([])
   const terminalRef = useRef<HTMLDivElement>(null)
@@ -107,10 +109,10 @@ export function TerminalPanel() {
         onClick={() => setIsOpen(!isOpen)}
         style={{
           position: 'fixed',
-          bottom: '24px',
-          right: '24px',
-          width: '56px',
-          height: '56px',
+          bottom: isMobile ? '12px' : '24px',
+          right: isMobile ? '12px' : '24px',
+          width: isMobile ? '48px' : '56px',
+          height: isMobile ? '48px' : '56px',
           borderRadius: '50%',
           background: 'rgba(21, 26, 33, 0.9)',
           border: '2px solid rgba(0, 255, 65, 0.5)',
@@ -162,8 +164,8 @@ export function TerminalPanel() {
               position: 'fixed',
               top: 0,
               right: 0,
-              width: '600px',
-              maxWidth: '90vw',
+              width: isMobile ? '100vw' : '600px',
+              maxWidth: '100vw',
               height: '100vh',
               background: 'rgba(10, 14, 20, 0.95)',
               backdropFilter: 'blur(12px)',

@@ -1,5 +1,8 @@
+import { useState, useEffect } from 'react'
 import { useNetOpsStore } from '@/lib/store'
-import type { NetworkNode } from '@/lib/types'
+import { useIsMobile } from '@/hooks/useMediaQuery'
+import { api } from '@/lib/api'
+import type { NetworkNode, ThreatIntelReport } from '@/lib/types'
 
 function getDeviceIcon(type: NetworkNode['type']): string {
   switch (type) {
@@ -36,7 +39,17 @@ function getZoneColor(zone: NonNullable<NetworkNode['securityZone']>) {
 }
 
 export function NodeDetailsPanel() {
-  const { selectedNode, threatEvents, selectNode } = useNetOpsStore()
+  const isMobile = useIsMobile()
+  const { selectedNode, threatEvents, selectNode, addThreatEvent } = useNetOpsStore()
+  const [intelLoading, setIntelLoading] = useState(false)
+  const [intelReport, setIntelReport] = useState<ThreatIntelReport | null>(null)
+  const [intelError, setIntelError] = useState<string | null>(null)
+
+  const selectedId = selectedNode?.id
+  useEffect(() => {
+    setIntelReport(null)
+    setIntelError(null)
+  }, [selectedId])
 
   if (!selectedNode) return null
 
@@ -47,15 +60,40 @@ export function NodeDetailsPanel() {
   const nodeThreats = threatEvents.filter(t => t.nodeId === selectedNode.id)
   const activeConnections = selectedNode.connections ?? selectedNode.metrics?.connections
 
+  const handleThreatIntelLookup = async () => {
+    setIntelLoading(true)
+    setIntelError(null)
+    try {
+      const report = await api.lookupThreatIntel(selectedNode.ipAddress)
+      setIntelReport(report)
+      if (report.score >= 25) {
+        addThreatEvent({
+          id: `ti-${selectedNode.ipAddress}-${Date.now()}`,
+          type: 'intrusion',
+          timestamp: report.checkedAt || new Date().toISOString(),
+          nodeId: selectedNode.id,
+          severity: report.severity,
+          message: `Threat Intel score ${report.score}/100 (${report.sources.join(', ')})`,
+        })
+      }
+    } catch (err) {
+      setIntelError(err instanceof Error ? err.message : 'Threat intel lookup failed')
+    } finally {
+      setIntelLoading(false)
+    }
+  }
+
   return (
     <div style={{
       position: 'fixed',
-      top: '50%',
-      right: '16px',
-      transform: 'translateY(-50%)',
-      zIndex: 1000,
-      width: '350px',
-      maxHeight: '80vh',
+      top: isMobile ? 'auto' : '50%',
+      bottom: isMobile ? '12px' : 'auto',
+      left: isMobile ? '12px' : 'auto',
+      right: isMobile ? '12px' : '16px',
+      transform: isMobile ? 'none' : 'translateY(-50%)',
+      zIndex: 1200,
+      width: isMobile ? 'auto' : '360px',
+      maxHeight: isMobile ? '72vh' : '80vh',
       overflowY: 'auto'
     }}>
       <div style={{
@@ -284,6 +322,72 @@ export function NodeDetailsPanel() {
             <div style={{ color: '#a0a0a0', fontSize: '11px' }}>
               {Math.abs(selectedNode.location.lat).toFixed(4)}°{selectedNode.location.lat < 0 ? 'S' : 'N'}, {Math.abs(selectedNode.location.lng).toFixed(4)}°{selectedNode.location.lng < 0 ? 'W' : 'E'}
             </div>
+          </div>
+
+          {/* Threat Intelligence Lookup (AbuseIPDB / VirusTotal) */}
+          <div style={{
+            background: 'rgba(0, 0, 0, 0.35)',
+            border: '1px solid rgba(0, 217, 255, 0.25)',
+            borderRadius: '6px',
+            padding: '10px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ color: '#00d9ff', fontSize: '10px', fontWeight: 'bold' }}>THREAT INTELLIGENCE</span>
+              <button
+                onClick={handleThreatIntelLookup}
+                disabled={intelLoading}
+                style={{
+                  background: 'rgba(0, 217, 255, 0.14)',
+                  border: '1px solid #00d9ff',
+                  color: '#00d9ff',
+                  borderRadius: '4px',
+                  padding: '3px 8px',
+                  cursor: intelLoading ? 'wait' : 'pointer',
+                  fontFamily: 'monospace',
+                  fontSize: '10px',
+                  fontWeight: 'bold'
+                }}
+              >
+                {intelLoading ? 'CHECKING...' : 'CHECK IP'}
+              </button>
+            </div>
+            {intelError && (
+              <div style={{ color: '#ffb000', fontSize: '11px' }}>{intelError}</div>
+            )}
+            {intelReport && (
+              <div style={{ fontSize: '11px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#a0a0a0' }}>Risk Score:</span>
+                  <span style={{
+                    color: intelReport.score >= 50 ? '#ff0055' : intelReport.score >= 25 ? '#ffb000' : '#00ff41',
+                    fontWeight: 'bold'
+                  }}>
+                    {intelReport.score} / 100 ({intelReport.severity.toUpperCase()})
+                  </span>
+                </div>
+                {intelReport.sources.length > 0 && (
+                  <div style={{ color: '#a0a0a0' }}>
+                    Sources: <span style={{ color: '#e6e6e6' }}>{intelReport.sources.join(', ')}</span>
+                  </div>
+                )}
+                {intelReport.abuseConfidence !== undefined && (
+                  <div style={{ color: '#a0a0a0' }}>
+                    AbuseIPDB: <span style={{ color: '#ffb000' }}>{intelReport.abuseConfidence}% confidence ({intelReport.reportsCount} reports)</span>
+                  </div>
+                )}
+                {intelReport.vtMalicious !== undefined && (
+                  <div style={{ color: '#a0a0a0' }}>
+                    VirusTotal: <span style={{ color: '#ff0055' }}>{intelReport.vtMalicious} malicious</span> / {intelReport.vtSuspicious ?? 0} suspicious
+                  </div>
+                )}
+                {intelReport.note && (
+                  <div style={{ color: '#a0a0a0', fontStyle: 'italic' }}>{intelReport.note}</div>
+                )}
+              </div>
+            )}
           </div>
 
           {selectedNode.firstSeen && (

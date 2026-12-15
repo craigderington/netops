@@ -1,8 +1,12 @@
 import { useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
+import { useIsMobile } from '@/hooks/useMediaQuery'
 
 export function LegendPanel() {
-  const [isOpen, setIsOpen] = useState(true)
+  const isMobile = useIsMobile()
+  const [isOpen, setIsOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 768 : true
+  )
 
   const sectionStyle = { marginBottom: '12px' }
   const titleStyle = { color: '#00ff41', fontWeight: 'bold', marginBottom: '8px', fontSize: '12px' }
@@ -12,10 +16,10 @@ export function LegendPanel() {
   return (
     <div style={{
       position: 'fixed',
-      top: '16px',
-      left: '16px',
+      top: isMobile ? '70px' : '16px',
+      left: isMobile ? '12px' : '16px',
       zIndex: 1000,
-      width: '200px'
+      width: isOpen ? (isMobile ? '180px' : '200px') : 'auto'
     }}>
       <div style={{
         background: 'rgba(10, 14, 20, 0.95)',

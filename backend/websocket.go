@@ -117,6 +117,53 @@ func (h *WSHub) BroadcastConnectionUpdate(connections []WSConnection) {
 	}
 }
 
+// BroadcastThreatAdd sends a threat_add message
+func (h *WSHub) BroadcastThreatAdd(threat ThreatEvent) {
+	t := threat
+	select {
+	case h.broadcast <- WSMessage{
+		Type:   "threat_add",
+		Threat: &t,
+	}:
+	default:
+	}
+}
+
+// BroadcastAlert sends an alert_triggered message
+func (h *WSHub) BroadcastAlert(alert AlertEvent) {
+	a := alert
+	select {
+	case h.broadcast <- WSMessage{
+		Type:  "alert_triggered",
+		Alert: &a,
+	}:
+	default:
+	}
+}
+
+// BroadcastHostsUpdate sends hosts_update message
+func (h *WSHub) BroadcastHostsUpdate(hosts []HostInfo) {
+	select {
+	case h.broadcast <- WSMessage{
+		Type:  "hosts_update",
+		Hosts: hosts,
+	}:
+	default:
+	}
+}
+
+// BroadcastPacketStats sends packet_stats message
+func (h *WSHub) BroadcastPacketStats(stats PacketStats) {
+	s := stats
+	select {
+	case h.broadcast <- WSMessage{
+		Type:        "packet_stats",
+		PacketStats: &s,
+	}:
+	default:
+	}
+}
+
 // LogHub manages log streaming WebSocket connections
 type LogHub struct {
 	clients    map[*websocket.Conn]bool
@@ -222,7 +269,13 @@ func HandleLogStream(logHub *LogHub) http.HandlerFunc {
 }
 
 // HandleWebSocket handles WebSocket connections
-func HandleWebSocket(hub *WSHub, store *NodeStore) http.HandlerFunc {
+func HandleWebSocket(
+	hub *WSHub,
+	store *NodeStore,
+	threatIntel *ThreatIntelService,
+	hosts *HostRegistry,
+	packets *PacketTelemetry,
+) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -231,9 +284,13 @@ func HandleWebSocket(hub *WSHub, store *NodeStore) http.HandlerFunc {
 		}
 
 		// Send initial state before registering so hub.Run() is the sole writer afterward
+		latestStats := packets.Latest()
 		initialState := WSMessage{
-			Type:  "initial_state",
-			Nodes: store.Snapshot(),
+			Type:        "initial_state",
+			Nodes:       store.Snapshot(),
+			Threats:     threatIntel.ListThreats(),
+			Hosts:       hosts.List(),
+			PacketStats: &latestStats,
 		}
 
 		if err := conn.WriteJSON(initialState); err != nil {

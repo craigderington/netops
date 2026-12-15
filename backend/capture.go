@@ -12,30 +12,60 @@ import (
 
 var processNameRegex = regexp.MustCompile(`"([^"]+)"`)
 
-// CaptureConnections captures active TCP/UDP network connections using ss
+// CaptureConnections captures active TCP/UDP network connections using ss (with TCP_INFO telemetry)
 func CaptureConnections() ([]Connection, error) {
-	// Prefer ss -tanup (TCP + UDP + process names), falling back to ss -tanu then ss -tan
-	output, err := exec.Command("ss", "-tanup").Output()
-	if err != nil {
-		output, err = exec.Command("ss", "-tanu").Output()
-		if err != nil {
-			output, err = exec.Command("ss", "-tan").Output()
-			if err != nil {
-				return nil, fmt.Errorf("ss command failed: %w", err)
-			}
+	// Prefer ss -tinup (TCP + UDP + process names + TCP_INFO RTT/bandwidth), with graceful fallbacks
+	candidates := [][]string{
+		{"-tinup"},
+		{"-tanup"},
+		{"-tanu"},
+		{"-tan"},
+	}
+
+	var output []byte
+	var lastErr error
+	for _, args := range candidates {
+		out, err := exec.Command("ss", args...).Output()
+		if err == nil {
+			output = out
+			lastErr = nil
+			break
 		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("ss command failed: %w", lastErr)
 	}
 
 	return parseSSOutput(string(output)), nil
 }
 
-// parseSSOutput parses full ss command output into filtered Connections
+// parseSSOutput parses full ss command output (including indented TCP_INFO detail lines from -i)
 func parseSSOutput(output string) []Connection {
 	connections := []Connection{}
 	scanner := bufio.NewScanner(strings.NewReader(output))
+	var lastIncludedIdx = -1
 
 	for scanner.Scan() {
 		line := scanner.Text()
+
+		// Indented TCP_INFO detail line from `ss -i` attaches to the previous socket line
+		if (strings.HasPrefix(line, "\t") || strings.HasPrefix(line, " ")) && lastIncludedIdx >= 0 {
+			lat, bw, retrans := parseTCPInfoLine(line)
+			if lat > 0 {
+				connections[lastIncludedIdx].LatencyMs = lat
+			}
+			if bw > 0 {
+				connections[lastIncludedIdx].Bandwidth = bw
+			}
+			if retrans > 0 {
+				connections[lastIncludedIdx].Retrans = retrans
+			}
+			continue
+		}
+
+		// Reset detail target on every new top-level line
+		lastIncludedIdx = -1
 
 		// Skip header line
 		if strings.Contains(line, "State") && strings.Contains(line, "Recv-Q") {
@@ -50,6 +80,7 @@ func parseSSOutput(output string) []Connection {
 		conn := parseNetstatLine(line)
 		if conn != nil && shouldInclude(conn) {
 			connections = append(connections, *conn)
+			lastIncludedIdx = len(connections) - 1
 		}
 	}
 

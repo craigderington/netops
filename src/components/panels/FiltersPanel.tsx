@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useNetOpsStore } from '@/lib/store'
+import { useIsMobile } from '@/hooks/useMediaQuery'
 import type { SecurityZoneType } from '@/lib/types'
 
 const ZONE_OPTIONS: Array<{ value: SecurityZoneType; label: string; color: string }> = [
@@ -10,6 +11,7 @@ const ZONE_OPTIONS: Array<{ value: SecurityZoneType; label: string; color: strin
 ]
 
 export function FiltersPanel() {
+  const isMobile = useIsMobile()
   const [isOpen, setIsOpen] = useState(false)
   const {
     nodes,
@@ -38,8 +40,8 @@ export function FiltersPanel() {
   return (
     <div style={{
       position: 'fixed',
-      bottom: '16px',
-      left: '16px',
+      bottom: isMobile ? '12px' : '16px',
+      left: isMobile ? '12px' : '16px',
       zIndex: 1000
     }}>
       {!isOpen ? (
@@ -67,7 +69,7 @@ export function FiltersPanel() {
           border: '1px solid rgba(0, 255, 65, 0.3)',
           borderRadius: '8px',
           padding: '16px',
-          width: '300px',
+          width: isMobile ? 'calc(100vw - 24px)' : '300px',
           maxHeight: '65vh',
           overflowY: 'auto',
           fontFamily: 'monospace',

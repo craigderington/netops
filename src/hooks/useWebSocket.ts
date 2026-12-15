@@ -14,6 +14,12 @@ export function useWebSocket() {
   const updateNode = useNetOpsStore((state) => state.updateNode)
   const removeNode = useNetOpsStore((state) => state.removeNode)
   const setConnections = useNetOpsStore((state) => state.setConnections)
+  const setThreatEvents = useNetOpsStore((state) => state.setThreatEvents)
+  const addThreatEvent = useNetOpsStore((state) => state.addThreatEvent)
+  const addAlert = useNetOpsStore((state) => state.addAlert)
+  const setHosts = useNetOpsStore((state) => state.setHosts)
+  const setPacketStats = useNetOpsStore((state) => state.setPacketStats)
+  const recordSnapshot = useNetOpsStore((state) => state.recordSnapshot)
   const setWsStatus = useNetOpsStore((state) => state.setWsStatus)
 
   useEffect(() => {
@@ -42,6 +48,16 @@ export function useWebSocket() {
           switch (message.type) {
             case 'initial_state':
               setNodes(message.nodes ?? [])
+              if (message.threats) {
+                setThreatEvents(message.threats)
+              }
+              if (message.hosts) {
+                setHosts(message.hosts)
+              }
+              if (message.packetStats) {
+                setPacketStats(message.packetStats)
+              }
+              recordSnapshot()
               break
 
             case 'node_add':
@@ -65,6 +81,31 @@ export function useWebSocket() {
             case 'connections_update':
               if (message.connections) {
                 setConnections(message.connections)
+                recordSnapshot()
+              }
+              break
+
+            case 'threat_add':
+              if (message.threat) {
+                addThreatEvent(message.threat)
+              }
+              break
+
+            case 'alert_triggered':
+              if (message.alert) {
+                addAlert(message.alert)
+              }
+              break
+
+            case 'hosts_update':
+              if (message.hosts) {
+                setHosts(message.hosts)
+              }
+              break
+
+            case 'packet_stats':
+              if (message.packetStats) {
+                setPacketStats(message.packetStats)
               }
               break
 
@@ -102,5 +143,19 @@ export function useWebSocket() {
         wsRef.current = null
       }
     }
-  }, [isDemoMode, setNodes, addNode, updateNode, removeNode, setConnections, setWsStatus])
+  }, [
+    isDemoMode,
+    setNodes,
+    addNode,
+    updateNode,
+    removeNode,
+    setConnections,
+    setThreatEvents,
+    addThreatEvent,
+    addAlert,
+    setHosts,
+    setPacketStats,
+    recordSnapshot,
+    setWsStatus,
+  ])
 }

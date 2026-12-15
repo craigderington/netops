@@ -148,3 +148,13 @@
 .bg-bg-primary { background-color: var(--background); }
 .bg-bg-secondary { background-color: var(--card); }
 .bg-bg-tertiary { background-color: var(--secondary); }
+
+@media (max-width: 768px) {
+  .maplibregl-ctrl-top-right {
+    top: 120px !important;
+  }
+
+  .netops-toolbar button {
+    font-size: 11px !important;
+  }
+}

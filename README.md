@@ -781,16 +781,16 @@ MIT License - feel free to use this project for personal or commercial purposes.
 
 ## 🔮 Roadmap
 
-- [ ] Multi-machine support (monitor multiple hosts)
-- [ ] Historical data storage and replay
-- [ ] Threat intelligence integration (VirusTotal, AbuseIPDB)
-- [ ] Custom alert rules and notifications
-- [ ] Packet capture integration
-- [ ] 3D visualization mode
-- [ ] Mobile responsive design
-- [ ] Export to Markdown/PDF reports
-- [ ] Integration with LazyTunnel SSH manager
-- [ ] Ansible/Terraform topology import
+- [x] Multi-machine support (monitor multiple hosts via `AGENT_MODE=true` & `HUB_URL`)
+- [x] Historical data storage and replay (JSONL snapshots + timeline scrubber)
+- [x] Threat intelligence integration (VirusTotal & AbuseIPDB via `VIRUSTOTAL_API_KEY` / `ABUSEIPDB_API_KEY`)
+- [x] Custom alert rules and notifications (rule engine, toast & desktop notifications)
+- [x] Packet capture integration (`ss -tinup` TCP_INFO latency/bandwidth + `/proc/net/dev` throughput + opt-in `ENABLE_TCPDUMP`)
+- [x] 3D visualization mode (pitched MapLibre view with extruded activity pillars)
+- [x] Mobile responsive design (adaptive drawers, auto-collapsed panels, touch targets)
+- [x] Export to Markdown/PDF reports (+ JSON topology snapshot)
+- [x] Integration with LazyTunnel SSH manager (config import + `/api/lazytunnel/tunnels` health probing)
+- [x] Ansible/Terraform topology import (`terraform.tfstate` + Ansible INI/JSON inventory)
 
 ---
 

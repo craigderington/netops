@@ -8,11 +8,46 @@ import type {
   DeviceType,
   SecurityZoneType,
   WSStatus,
+  AlertRule,
+  AlertEvent,
+  HostInfo,
+  PacketStats,
+  HistorySnapshot,
+  NetworkTopology,
 } from './types'
 import { sampleTopology } from '@/data/sample-topology'
 
+const DEFAULT_ALERT_RULES: AlertRule[] = [
+  {
+    id: 'rule-high-conns',
+    name: 'High Connection Count',
+    enabled: true,
+    metric: 'connections_gt',
+    threshold: 20,
+    severity: 'medium',
+  },
+  {
+    id: 'rule-threat-high',
+    name: 'High / Critical Threat Detected',
+    enabled: true,
+    metric: 'threat_severity',
+    value: 'high',
+    severity: 'critical',
+  },
+  {
+    id: 'rule-node-offline',
+    name: 'Node Offline Alert',
+    enabled: true,
+    metric: 'node_offline',
+    severity: 'low',
+  },
+]
+
+const MAX_LOCAL_SNAPSHOTS = 120
+const MAX_ALERTS = 100
+
 interface NetOpsStore {
-  // State
+  // Core topology state
   nodes: NetworkNode[]
   connections: Connection[]
   selectedNode: NetworkNode | null
@@ -20,6 +55,26 @@ interface NetOpsStore {
   threatEvents: ThreatEvent[]
   wsStatus: WSStatus
   isDemoMode: boolean
+  topologyName: string
+
+  // View & UI modes
+  is3DMode: boolean
+  activeModal: 'none' | 'alerts' | 'import'
+
+  // Multi-host & telemetry
+  hosts: HostInfo[]
+  selectedHostId: string | null
+  packetStats: PacketStats | null
+
+  // Alerts
+  alertRules: AlertRule[]
+  alerts: AlertEvent[]
+  toastAlert: AlertEvent | null
+
+  // History & Replay
+  historySnapshots: HistorySnapshot[]
+  isReplayMode: boolean
+  replayIndex: number
 
   // Filters
   filteredZone: SecurityZoneType | null
@@ -36,26 +91,58 @@ interface NetOpsStore {
   // Connection operations
   addConnection: (from: string, to: string, type: ConnectionType) => void
   removeConnection: (id: string) => void
-  setConnections: (connections: Array<{ from: string; to: string; type?: ConnectionType }>) => void
+  setConnections: (
+    connections: Array<{
+      from: string
+      to: string
+      type?: ConnectionType
+      latency?: number
+      bandwidth?: number
+    }>
+  ) => void
 
-  // UI / connection state
+  // Threats, Alerts, Hosts, Packets
+  setThreatEvents: (threats: ThreatEvent[]) => void
+  addThreatEvent: (threat: ThreatEvent) => void
+  setAlertRules: (rules: AlertRule[]) => void
+  addAlertRule: (rule: AlertRule) => void
+  toggleAlertRule: (id: string) => void
+  deleteAlertRule: (id: string) => void
+  addAlert: (alert: AlertEvent) => void
+  acknowledgeAlert: (id: string) => void
+  clearAlerts: () => void
+  dismissToast: () => void
+  setHosts: (hosts: HostInfo[]) => void
+  setSelectedHostId: (hostId: string | null) => void
+  setPacketStats: (stats: PacketStats | null) => void
+
+  // History & Replay
+  recordSnapshot: () => void
+  setHistorySnapshots: (snapshots: HistorySnapshot[]) => void
+  enterReplayMode: () => void
+  exitReplayMode: () => void
+  setReplayIndex: (index: number) => void
+
+  // UI / Mode state
   selectNode: (node: NetworkNode | null) => void
   setWsStatus: (status: WSStatus) => void
+  toggle3DMode: () => void
+  setActiveModal: (modal: 'none' | 'alerts' | 'import') => void
   filterByZone: (zone: SecurityZoneType | null) => void
   toggleOwnerFilter: (owner: string) => void
   toggleTypeFilter: (type: DeviceType) => void
   setSearchQuery: (query: string) => void
   clearFilters: () => void
 
-  // Utility
+  // Topology loading / utility
   loadSampleData: () => void
+  importTopology: (topology: NetworkTopology) => void
   exitDemoMode: () => void
   clearNodes: () => void
   clearAll: () => void
 }
 
-export const useNetOpsStore = create<NetOpsStore>((set) => ({
-  // Initial state
+export const useNetOpsStore = create<NetOpsStore>((set, get) => ({
   nodes: [],
   connections: [],
   selectedNode: null,
@@ -63,14 +150,28 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
   threatEvents: [],
   wsStatus: 'connecting',
   isDemoMode: false,
+  topologyName: 'Live Network Discovery',
 
-  // Filters
+  is3DMode: false,
+  activeModal: 'none',
+
+  hosts: [],
+  selectedHostId: null,
+  packetStats: null,
+
+  alertRules: DEFAULT_ALERT_RULES,
+  alerts: [],
+  toastAlert: null,
+
+  historySnapshots: [],
+  isReplayMode: false,
+  replayIndex: 0,
+
   filteredZone: null,
   selectedOwners: [],
   selectedTypes: [],
   searchQuery: '',
 
-  // Node operations
   setNodes: (nodes) =>
     set((state) => ({
       nodes,
@@ -116,7 +217,6 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
       selectedNode: state.selectedNode?.id === id ? null : state.selectedNode,
     })),
 
-  // Connection operations
   addConnection: (from, to, type) =>
     set((state) => {
       const newConnection: Connection = {
@@ -145,27 +245,136 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
         from: conn.from,
         to: conn.to,
         type: conn.type ?? 'https',
-        latency: 0,
-        bandwidth: 1000,
+        latency: conn.latency ?? 0,
+        bandwidth: conn.bandwidth ?? 0,
         status: 'active',
       })),
     })),
 
-  // UI state
-  selectNode: (node) =>
-    set(() => ({
-      selectedNode: node,
+  setThreatEvents: (threatEvents) => set(() => ({ threatEvents })),
+
+  addThreatEvent: (threat) =>
+    set((state) => {
+      const exists = state.threatEvents.some((t) => t.id === threat.id)
+      if (exists) return state
+      return {
+        threatEvents: [threat, ...state.threatEvents].slice(0, 100),
+      }
+    }),
+
+  setAlertRules: (alertRules) => set(() => ({ alertRules })),
+
+  addAlertRule: (rule) =>
+    set((state) => ({
+      alertRules: [...state.alertRules, rule],
     })),
 
-  setWsStatus: (wsStatus) =>
-    set(() => ({
-      wsStatus,
+  toggleAlertRule: (id) =>
+    set((state) => ({
+      alertRules: state.alertRules.map((r) =>
+        r.id === id ? { ...r, enabled: !r.enabled } : r
+      ),
     })),
 
-  filterByZone: (zone) =>
-    set(() => ({
-      filteredZone: zone,
+  deleteAlertRule: (id) =>
+    set((state) => ({
+      alertRules: state.alertRules.filter((r) => r.id !== id),
     })),
+
+  addAlert: (alert) =>
+    set((state) => {
+      if (state.alerts.some((a) => a.id === alert.id)) return state
+      return {
+        alerts: [alert, ...state.alerts].slice(0, MAX_ALERTS),
+        toastAlert: alert,
+      }
+    }),
+
+  acknowledgeAlert: (id) =>
+    set((state) => ({
+      alerts: state.alerts.map((a) =>
+        a.id === id ? { ...a, acknowledged: true } : a
+      ),
+      toastAlert: state.toastAlert?.id === id ? null : state.toastAlert,
+    })),
+
+  clearAlerts: () => set(() => ({ alerts: [], toastAlert: null })),
+
+  dismissToast: () => set(() => ({ toastAlert: null })),
+
+  setHosts: (hosts) => set(() => ({ hosts })),
+
+  setSelectedHostId: (selectedHostId) => set(() => ({ selectedHostId })),
+
+  setPacketStats: (packetStats) => set(() => ({ packetStats })),
+
+  recordSnapshot: () => {
+    const state = get()
+    if (state.isReplayMode || state.nodes.length === 0) return
+    const snapshot: HistorySnapshot = {
+      id: `snap-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      nodes: state.nodes.map((n) => ({ ...n })),
+      connections: state.connections.map((c) => ({ ...c })),
+      threatEvents: state.threatEvents.map((t) => ({ ...t })),
+    }
+    set((s) => {
+      const next = [...s.historySnapshots, snapshot]
+      return {
+        historySnapshots:
+          next.length > MAX_LOCAL_SNAPSHOTS
+            ? next.slice(next.length - MAX_LOCAL_SNAPSHOTS)
+            : next,
+      }
+    })
+  },
+
+  setHistorySnapshots: (historySnapshots) =>
+    set(() => ({
+      historySnapshots,
+      replayIndex: Math.max(0, historySnapshots.length - 1),
+    })),
+
+  enterReplayMode: () =>
+    set((state) => {
+      let snapshots = state.historySnapshots
+      if (snapshots.length === 0 && state.nodes.length > 0) {
+        snapshots = [
+          {
+            id: `snap-${Date.now()}`,
+            timestamp: new Date().toISOString(),
+            nodes: state.nodes.map((n) => ({ ...n })),
+            connections: state.connections.map((c) => ({ ...c })),
+            threatEvents: state.threatEvents.map((t) => ({ ...t })),
+          },
+        ]
+      }
+      return {
+        isReplayMode: true,
+        historySnapshots: snapshots,
+        replayIndex: Math.max(0, snapshots.length - 1),
+      }
+    }),
+
+  exitReplayMode: () => set(() => ({ isReplayMode: false })),
+
+  setReplayIndex: (replayIndex) =>
+    set((state) => ({
+      replayIndex: Math.max(
+        0,
+        Math.min(replayIndex, Math.max(0, state.historySnapshots.length - 1))
+      ),
+    })),
+
+  selectNode: (selectedNode) => set(() => ({ selectedNode })),
+
+  setWsStatus: (wsStatus) => set(() => ({ wsStatus })),
+
+  toggle3DMode: () => set((state) => ({ is3DMode: !state.is3DMode })),
+
+  setActiveModal: (activeModal) => set(() => ({ activeModal })),
+
+  filterByZone: (filteredZone) => set(() => ({ filteredZone })),
 
   toggleOwnerFilter: (owner) =>
     set((state) => ({
@@ -181,10 +390,7 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
         : [...state.selectedTypes, type],
     })),
 
-  setSearchQuery: (searchQuery) =>
-    set(() => ({
-      searchQuery,
-    })),
+  setSearchQuery: (searchQuery) => set(() => ({ searchQuery })),
 
   clearFilters: () =>
     set(() => ({
@@ -192,26 +398,84 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
       selectedOwners: [],
       selectedTypes: [],
       searchQuery: '',
+      selectedHostId: null,
     })),
 
-  // Utility
   loadSampleData: () =>
-    set(() => ({
-      isDemoMode: true,
-      nodes: sampleTopology.nodes,
-      connections: sampleTopology.connections,
-      securityZones: sampleTopology.securityZones,
-      threatEvents: sampleTopology.threatEvents || [],
-      selectedNode: null,
-      filteredZone: null,
-      selectedOwners: [],
-      selectedTypes: [],
-      searchQuery: '',
-    })),
+    set((state) => {
+      const sampleAlerts: AlertEvent[] = (sampleTopology.threatEvents || [])
+        .filter((t) => t.severity === 'high' || t.severity === 'critical')
+        .map((t) => ({
+          id: `alert-${t.id}`,
+          ruleId: 'rule-threat-high',
+          ruleName: 'High / Critical Threat Detected',
+          severity: t.severity,
+          message: t.message,
+          nodeId: t.nodeId,
+          timestamp: t.timestamp,
+          acknowledged: false,
+        }))
+
+      const snap: HistorySnapshot = {
+        id: `snap-demo-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        nodes: sampleTopology.nodes,
+        connections: sampleTopology.connections,
+        threatEvents: sampleTopology.threatEvents || [],
+      }
+
+      return {
+        isDemoMode: true,
+        isReplayMode: false,
+        topologyName: sampleTopology.name,
+        nodes: sampleTopology.nodes,
+        connections: sampleTopology.connections,
+        securityZones: sampleTopology.securityZones,
+        threatEvents: sampleTopology.threatEvents || [],
+        alerts: sampleAlerts.length > 0 ? sampleAlerts : state.alerts,
+        toastAlert: sampleAlerts[0] ?? null,
+        historySnapshots: [...state.historySnapshots, snap].slice(-MAX_LOCAL_SNAPSHOTS),
+        selectedNode: null,
+        filteredZone: null,
+        selectedOwners: [],
+        selectedTypes: [],
+        searchQuery: '',
+        selectedHostId: null,
+      }
+    }),
+
+  importTopology: (topology) =>
+    set((state) => {
+      const snap: HistorySnapshot = {
+        id: `snap-import-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        nodes: topology.nodes,
+        connections: topology.connections,
+        threatEvents: topology.threatEvents || [],
+      }
+      return {
+        isDemoMode: true,
+        isReplayMode: false,
+        topologyName: topology.name || 'Imported Topology',
+        nodes: topology.nodes,
+        connections: topology.connections,
+        securityZones: topology.securityZones || [],
+        threatEvents: topology.threatEvents || [],
+        historySnapshots: [...state.historySnapshots, snap].slice(-MAX_LOCAL_SNAPSHOTS),
+        selectedNode: null,
+        filteredZone: null,
+        selectedOwners: [],
+        selectedTypes: [],
+        searchQuery: '',
+        selectedHostId: null,
+      }
+    }),
 
   exitDemoMode: () =>
     set(() => ({
       isDemoMode: false,
+      isReplayMode: false,
+      topologyName: 'Live Network Discovery',
       nodes: [],
       connections: [],
       securityZones: [],
@@ -221,14 +485,11 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
       selectedOwners: [],
       selectedTypes: [],
       searchQuery: '',
+      selectedHostId: null,
       wsStatus: 'connecting',
     })),
 
-  clearNodes: () =>
-    set(() => ({
-      nodes: [],
-      selectedNode: null,
-    })),
+  clearNodes: () => set(() => ({ nodes: [], selectedNode: null })),
 
   clearAll: () =>
     set(() => ({
@@ -241,5 +502,6 @@ export const useNetOpsStore = create<NetOpsStore>((set) => ({
       selectedOwners: [],
       selectedTypes: [],
       searchQuery: '',
+      selectedHostId: null,
     })),
 }))

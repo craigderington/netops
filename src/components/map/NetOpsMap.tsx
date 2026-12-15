@@ -9,11 +9,17 @@ import { StatusPanel } from '@/components/panels/StatusPanel'
 import { NodeDetailsPanel } from '@/components/panels/NodeDetailsPanel'
 import { FiltersPanel } from '@/components/panels/FiltersPanel'
 import { TerminalPanel } from '@/components/panels/TerminalPanel'
+import { ToolbarPanel } from '@/components/panels/ToolbarPanel'
+import { AlertsPanel } from '@/components/panels/AlertsPanel'
+import { ImportModal } from '@/components/panels/ImportModal'
+import { ReplayBar } from '@/components/panels/ReplayBar'
 import type { NetworkNode, SecurityZoneType, ThreatEvent } from '@/lib/types'
 
 const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
 const CONNECTION_LAYER_IDS = ['connections-solid', 'connections-dashed', 'connections-dotted'] as const
 const ZONE_LAYER_IDS = ['security-zones-fill', 'security-zones-outline'] as const
+const PILLAR_LAYER_ID = 'nodes-3d-pillars'
+const PILLAR_SOURCE_ID = 'nodes-3d-pillars-source'
 
 function getDeviceIcon(type: NetworkNode['type']): string {
   switch (type) {
@@ -64,6 +70,19 @@ function getThreatIcon(type: ThreatEvent['type']): string {
   }
 }
 
+function buildOctagonPolygon(lng: number, lat: number, radiusDeg = 0.22): [number, number][] {
+  const pts: [number, number][] = []
+  const sides = 8
+  for (let i = 0; i <= sides; i++) {
+    const angle = (i / sides) * Math.PI * 2
+    pts.push([
+      lng + radiusDeg * Math.cos(angle),
+      lat + radiusDeg * 0.75 * Math.sin(angle),
+    ])
+  }
+  return pts
+}
+
 function computeNodePositions(nodes: NetworkNode[]) {
   const locationGroups = new Map<string, NetworkNode[]>()
   nodes.forEach(node => {
@@ -104,19 +123,46 @@ export function NetOpsMap() {
     connections,
     securityZones,
     threatEvents,
+    is3DMode,
+    isReplayMode,
+    historySnapshots,
+    replayIndex,
     selectedOwners,
     selectedTypes,
     filteredZone,
     searchQuery,
+    selectedHostId,
     selectNode,
   } = useNetOpsStore()
 
   // Connect to WebSocket for live network discovery
   useWebSocket()
 
+  // Use replay snapshot data when in replay mode
+  const activeSnapshot = isReplayMode ? historySnapshots[replayIndex] : undefined
+  const activeNodes = useMemo(
+    () => activeSnapshot?.nodes ?? nodes,
+    [activeSnapshot, nodes]
+  )
+  const activeConnections = useMemo(
+    () => activeSnapshot?.connections ?? connections,
+    [activeSnapshot, connections]
+  )
+  const activeThreats = useMemo(
+    () => activeSnapshot?.threatEvents ?? threatEvents,
+    [activeSnapshot, threatEvents]
+  )
+
   const visibleNodes = useMemo(
-    () => filterNodes(nodes, { selectedOwners, selectedTypes, filteredZone, searchQuery }),
-    [nodes, selectedOwners, selectedTypes, filteredZone, searchQuery]
+    () =>
+      filterNodes(activeNodes, {
+        selectedOwners,
+        selectedTypes,
+        filteredZone,
+        searchQuery,
+        selectedHostId,
+      }),
+    [activeNodes, selectedOwners, selectedTypes, filteredZone, searchQuery, selectedHostId]
   )
 
   const nodePositions = useMemo(() => computeNodePositions(visibleNodes), [visibleNodes])
@@ -130,10 +176,11 @@ export function NetOpsMap() {
       style: MAP_STYLE,
       center: [-95.7129, 37.0902],
       zoom: 4,
-      renderWorldCopies: false
+      renderWorldCopies: false,
+      canvasContextAttributes: { preserveDrawingBuffer: true },
     })
 
-    map.current.addControl(new maplibregl.NavigationControl(), 'top-right')
+    map.current.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right')
 
     return () => {
       map.current?.remove()
@@ -141,9 +188,84 @@ export function NetOpsMap() {
     }
   }, [])
 
+  // Handle 3D camera pitch & extruded pillars
+  useEffect(() => {
+    if (!map.current) return
+    let cancelled = false
+    let timerId: ReturnType<typeof setTimeout> | undefined
+
+    map.current.easeTo({
+      pitch: is3DMode ? 58 : 0,
+      bearing: is3DMode ? -20 : 0,
+      duration: 800,
+    })
+
+    const updatePillars = () => {
+      if (cancelled || !map.current) return
+      if (!map.current.isStyleLoaded()) {
+        timerId = setTimeout(updatePillars, 100)
+        return
+      }
+
+      if (map.current.getLayer(PILLAR_LAYER_ID)) {
+        map.current.removeLayer(PILLAR_LAYER_ID)
+      }
+      if (map.current.getSource(PILLAR_SOURCE_ID)) {
+        map.current.removeSource(PILLAR_SOURCE_ID)
+      }
+
+      if (!is3DMode || visibleNodes.length === 0) return
+
+      const features = visibleNodes.map(node => {
+        const pos = nodePositions.get(node.id) || node.location
+        const activity = (node.connections ?? node.metrics?.connections ?? 1)
+        const cpuBoost = node.metrics?.cpu ? node.metrics.cpu * 1500 : 0
+        const height = Math.min(450000, 45000 + activity * 14000 + cpuBoost)
+        const colors = getStatusColor(node.status)
+        return {
+          type: 'Feature' as const,
+          properties: {
+            height,
+            color: colors.border,
+          },
+          geometry: {
+            type: 'Polygon' as const,
+            coordinates: [buildOctagonPolygon(pos.lng, pos.lat)],
+          },
+        }
+      })
+
+      map.current.addSource(PILLAR_SOURCE_ID, {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features,
+        },
+      })
+
+      map.current.addLayer({
+        id: PILLAR_LAYER_ID,
+        type: 'fill-extrusion',
+        source: PILLAR_SOURCE_ID,
+        paint: {
+          'fill-extrusion-color': ['get', 'color'],
+          'fill-extrusion-height': ['get', 'height'],
+          'fill-extrusion-base': 0,
+          'fill-extrusion-opacity': 0.55,
+        },
+      })
+    }
+
+    updatePillars()
+
+    return () => {
+      cancelled = true
+      if (timerId) clearTimeout(timerId)
+    }
+  }, [is3DMode, visibleNodes, nodePositions])
+
   // Render node markers
   useEffect(() => {
-    // Always clear existing markers even if filtered list is empty
     markers.current.forEach(marker => marker.remove())
     markers.current = []
 
@@ -269,11 +391,11 @@ export function NetOpsMap() {
     threatMarkers.current.forEach(marker => marker.remove())
     threatMarkers.current = []
 
-    if (!map.current || threatEvents.length === 0 || visibleNodes.length === 0) return
+    if (!map.current || activeThreats.length === 0 || visibleNodes.length === 0) return
 
     const visibleNodeMap = new Map(visibleNodes.map(n => [n.id, n]))
 
-    threatEvents.forEach(threat => {
+    activeThreats.forEach(threat => {
       const targetNode = visibleNodeMap.get(threat.nodeId)
       if (!targetNode) return
 
@@ -317,7 +439,7 @@ export function NetOpsMap() {
       threatMarkers.current.forEach(marker => marker.remove())
       threatMarkers.current = []
     }
-  }, [threatEvents, visibleNodes, nodePositions, selectNode])
+  }, [activeThreats, visibleNodes, nodePositions, selectNode])
 
   // Render connection lines styled by protocol
   useEffect(() => {
@@ -341,10 +463,10 @@ export function NetOpsMap() {
         map.current.removeSource('connections')
       }
 
-      if (connections.length === 0 || visibleNodes.length === 0) return
+      if (activeConnections.length === 0 || visibleNodes.length === 0) return
 
       const visibleNodeMap = new Map(visibleNodes.map(n => [n.id, n]))
-      const features = connections
+      const features = activeConnections
         .map(conn => {
           const fromNode = visibleNodeMap.get(conn.from)
           const toNode = visibleNodeMap.get(conn.to)
@@ -380,7 +502,6 @@ export function NetOpsMap() {
         }
       })
 
-      // Solid lines: HTTPS, HTTP, VPN
       map.current.addLayer({
         id: 'connections-solid',
         type: 'line',
@@ -401,11 +522,10 @@ export function NetOpsMap() {
             'https', 2.5,
             2
           ],
-          'line-opacity': 0.7
+          'line-opacity': 0.75
         }
       })
 
-      // Dashed green lines: SSH
       map.current.addLayer({
         id: 'connections-dashed',
         type: 'line',
@@ -415,11 +535,10 @@ export function NetOpsMap() {
           'line-color': '#00ff41',
           'line-width': 2,
           'line-dasharray': [4, 4],
-          'line-opacity': 0.8
+          'line-opacity': 0.85
         }
       })
 
-      // Dotted purple lines: Database
       map.current.addLayer({
         id: 'connections-dotted',
         type: 'line',
@@ -429,7 +548,7 @@ export function NetOpsMap() {
           'line-color': '#bd00ff',
           'line-width': 2.5,
           'line-dasharray': [1.5, 2.5],
-          'line-opacity': 0.8
+          'line-opacity': 0.85
         }
       })
     }
@@ -440,7 +559,7 @@ export function NetOpsMap() {
       cancelled = true
       if (timerId) clearTimeout(timerId)
     }
-  }, [connections, visibleNodes, nodePositions])
+  }, [activeConnections, visibleNodes, nodePositions])
 
   // Render security zone polygons
   useEffect(() => {
@@ -553,11 +672,15 @@ export function NetOpsMap() {
           height: '100%'
         }}
       />
+      <ToolbarPanel mapContainerRef={mapContainer} />
       <LegendPanel />
       <StatusPanel />
       <NodeDetailsPanel />
       <FiltersPanel />
       <TerminalPanel />
+      <AlertsPanel />
+      <ImportModal />
+      <ReplayBar />
     </>
   )
 }

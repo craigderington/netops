@@ -37,6 +37,11 @@ export interface NetworkNode {
   asn?: string
   connections?: number
   process?: string
+  protocol?: string
+  remotePort?: number
+  hostId?: string
+  hostIds?: string[]
+  threatScore?: number
   firstSeen?: string
   lastSeen?: string
   metadata?: Record<string, unknown>
@@ -77,10 +82,117 @@ export interface NetworkTopology {
   threatEvents?: ThreatEvent[]
 }
 
+export type AlertSeverity = 'low' | 'medium' | 'high' | 'critical'
+
+export type AlertRuleMetric =
+  | 'connections_gt'
+  | 'node_offline'
+  | 'new_node'
+  | 'threat_severity'
+  | 'port_match'
+
+export interface AlertRule {
+  id: string
+  name: string
+  enabled: boolean
+  metric: AlertRuleMetric
+  threshold?: number
+  value?: string
+  severity: AlertSeverity
+}
+
+export interface AlertEvent {
+  id: string
+  ruleId: string
+  ruleName: string
+  severity: AlertSeverity
+  message: string
+  nodeId?: string
+  timestamp: string
+  acknowledged: boolean
+}
+
+export interface ThreatIntelReport {
+  ip: string
+  score: number
+  severity: AlertSeverity
+  sources: string[]
+  categories: string[]
+  reportsCount: number
+  abuseConfidence?: number
+  vtMalicious?: number
+  vtSuspicious?: number
+  checkedAt: string
+  configured: boolean
+  note?: string
+}
+
+export interface HostInfo {
+  id: string
+  name: string
+  ipAddress: string
+  lat: number
+  lng: number
+  status: 'online' | 'offline'
+  lastSeen: string
+  nodeCount: number
+}
+
+export interface PacketStats {
+  totalRxBytes: number
+  totalTxBytes: number
+  rxMbps: number
+  txMbps: number
+  activeFlows: number
+  totalRetransmits: number
+  captureMode: string
+  updatedAt: string
+}
+
+export interface HistorySnapshot {
+  id: string
+  timestamp: string
+  hostId?: string
+  nodes: NetworkNode[]
+  connections: Connection[]
+  threatEvents: ThreatEvent[]
+}
+
+export interface LazyTunnelInfo {
+  name: string
+  localPort: number
+  remoteHost: string
+  remotePort: number
+  sshHost: string
+  sshPort: number
+  status: 'online' | 'offline'
+  latencyMs: number
+}
+
 export interface WSMessage {
-  type: 'initial_state' | 'node_add' | 'node_update' | 'node_remove' | 'connections_update'
+  type:
+    | 'initial_state'
+    | 'node_add'
+    | 'node_update'
+    | 'node_remove'
+    | 'connections_update'
+    | 'threat_add'
+    | 'alert_triggered'
+    | 'hosts_update'
+    | 'packet_stats'
   node?: NetworkNode
   nodes?: NetworkNode[]
-  connections?: Array<{ from: string; to: string; type?: ConnectionType }>
+  connections?: Array<{
+    from: string
+    to: string
+    type?: ConnectionType
+    latency?: number
+    bandwidth?: number
+  }>
+  threats?: ThreatEvent[]
+  threat?: ThreatEvent
+  alert?: AlertEvent
+  hosts?: HostInfo[]
+  packetStats?: PacketStats
   id?: string
 }

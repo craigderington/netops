@@ -1,26 +1,41 @@
 import { useState, useMemo } from 'react'
 import { useNetOpsStore } from '@/lib/store'
 import { filterNodes } from '@/lib/filters'
+import { useIsMobile } from '@/hooks/useMediaQuery'
 
 export function StatusPanel() {
+  const isMobile = useIsMobile()
   const {
     nodes,
     connections,
     threatEvents,
     wsStatus,
     isDemoMode,
+    isReplayMode,
+    hosts,
+    packetStats,
     selectedOwners,
     selectedTypes,
     filteredZone,
     searchQuery,
+    selectedHostId,
     loadSampleData,
     exitDemoMode,
   } = useNetOpsStore()
-  const [isCollapsed, setIsCollapsed] = useState(false)
+  const [isCollapsed, setIsCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+  )
 
   const visibleNodes = useMemo(
-    () => filterNodes(nodes, { selectedOwners, selectedTypes, filteredZone, searchQuery }),
-    [nodes, selectedOwners, selectedTypes, filteredZone, searchQuery]
+    () =>
+      filterNodes(nodes, {
+        selectedOwners,
+        selectedTypes,
+        filteredZone,
+        searchQuery,
+        selectedHostId,
+      }),
+    [nodes, selectedOwners, selectedTypes, filteredZone, searchQuery, selectedHostId]
   )
 
   const onlineNodes = visibleNodes.filter(n => n.status === 'online').length
@@ -31,21 +46,24 @@ export function StatusPanel() {
   )
   const isFiltered = visibleNodes.length !== nodes.length
 
-  const statusMeta = isDemoMode
-    ? { label: 'DEMO MODE', color: '#ffb000', pulse: false }
-    : wsStatus === 'connected'
-      ? { label: 'CONNECTED', color: '#00ff41', pulse: true }
-      : wsStatus === 'connecting'
-        ? { label: 'CONNECTING...', color: '#ffb000', pulse: false }
-        : { label: 'DISCONNECTED', color: '#ff0055', pulse: false }
+  const statusMeta = isReplayMode
+    ? { label: 'REPLAY', color: '#bd00ff', pulse: false }
+    : isDemoMode
+      ? { label: 'DEMO MODE', color: '#ffb000', pulse: false }
+      : wsStatus === 'connected'
+        ? { label: 'CONNECTED', color: '#00ff41', pulse: true }
+        : wsStatus === 'connecting'
+          ? { label: 'CONNECTING...', color: '#ffb000', pulse: false }
+          : { label: 'DISCONNECTED', color: '#ff0055', pulse: false }
 
   return (
     <div style={{
       position: 'fixed',
-      top: '16px',
-      right: '80px',
+      top: isMobile ? '70px' : '16px',
+      right: isMobile ? '12px' : '80px',
       zIndex: 1000,
-      minWidth: isCollapsed ? 'auto' : '260px'
+      minWidth: isCollapsed ? 'auto' : (isMobile ? '220px' : '260px'),
+      maxWidth: isMobile ? 'calc(100vw - 24px)' : undefined
     }}>
       <div style={{
         background: 'rgba(10, 14, 20, 0.95)',
@@ -159,6 +177,36 @@ export function StatusPanel() {
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span style={{ color: '#a0a0a0' }}>Active Threats:</span>
                   <span style={{ color: '#ff0055', fontWeight: 'bold' }}>{threatEvents.length}</span>
+                </div>
+              )}
+              {hosts.length > 1 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#a0a0a0' }}>Hosts Online:</span>
+                  <span style={{ color: '#00d9ff', fontWeight: 'bold' }}>
+                    {hosts.filter(h => h.status === 'online').length} / {hosts.length}
+                  </span>
+                </div>
+              )}
+              {packetStats && !isDemoMode && (
+                <div style={{
+                  marginTop: '4px',
+                  paddingTop: '6px',
+                  borderTop: '1px dashed rgba(0, 255, 65, 0.2)',
+                  fontSize: '11px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px'
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#a0a0a0' }}>Throughput:</span>
+                    <span style={{ color: '#00ff41', fontWeight: 'bold' }}>
+                      ↓{packetStats.rxMbps.toFixed(1)} ↑{packetStats.txMbps.toFixed(1)} Mbps
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#a0a0a0' }}>Capture Mode:</span>
+                    <span style={{ color: '#ffb000' }}>{packetStats.captureMode}</span>
+                  </div>
                 </div>
               )}
             </div>
